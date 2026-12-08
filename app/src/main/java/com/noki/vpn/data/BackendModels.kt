@@ -282,6 +282,7 @@ data class BackendYoutubeAccess(
     val revokeToken: String,
     val publicKeyId: String? = null,
     val wireguard: BackendRuWireGuardConfig? = null,
+    val nodeId: String? = null,
 )
 
 data class BackendMultiHopSession(

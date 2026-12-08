@@ -110,7 +110,7 @@ class GeositeAssetTest {
         val russianSuffixes = result.getValue("geosite:category-ru").getJSONArray("domain_suffix")
             .let { values -> (0 until values.length()).map(values::getString).toSet() }
         assertTrue(russianSuffixes.containsAll(listOf("ru", "su", "xn--p1ai")))
-        assertTrue(release.russianCidrs.isNotEmpty())
+        assertFalse(release.needsCompaction)
         assertEquals(release.version, GeositeAsset.currentVersion(context))
     }
 
@@ -171,28 +171,11 @@ class GeositeAssetTest {
 
     companion object {
         internal fun snapshot(vararg sites: Pair<String, List<ByteArray>>): GeositeAsset.Snapshot =
-            GeositeAsset.Snapshot("test", asset(*sites), listOf("5.8.0.0/16"))
+            GeositeAsset.Snapshot("test", asset(*sites))
 
         internal fun release(extraDomain: String): ByteArray {
             val geosite = asset("CATEGORY-RU" to listOf("ru", "su", "xn--p1ai", extraDomain).map { domain(2, it) })
-            val geoip = field(1, field(1, "RU".toByteArray()) +
-                field(2, field(1, byteArrayOf(5, 8, 0, 0)) + field(2, 16L)))
-            val geositeHash = GeositeAsset.sha256(geosite)
-            val geoipHash = GeositeAsset.sha256(geoip)
-            val manifest = org.json.JSONObject()
-                .put("version", GeositeAsset.sha256("$geositeHash:$geoipHash".toByteArray()))
-                .put("geosite", org.json.JSONObject().put("sha256", geositeHash).put("size_bytes", geosite.size))
-                .put("geoip", org.json.JSONObject().put("sha256", geoipHash).put("size_bytes", geoip.size))
-            val output = java.io.ByteArrayOutputStream()
-            java.util.zip.ZipOutputStream(output).use { zip ->
-                mapOf("manifest.json" to manifest.toString().toByteArray(), "geosite.dat" to geosite, "geoip.dat" to geoip)
-                    .forEach { (name, bytes) ->
-                        zip.putNextEntry(java.util.zip.ZipEntry(name))
-                        zip.write(bytes)
-                        zip.closeEntry()
-                    }
-            }
-            return output.toByteArray()
+            return GeositeAsset.packRelease(GeositeAsset.Snapshot(GeositeAsset.sha256(geosite), geosite))
         }
 
         internal fun asset(vararg sites: Pair<String, List<ByteArray>>): ByteArray {

@@ -188,6 +188,56 @@ class YoutubeConnectionTest {
         } finally { fixture.close() }
     }
 
+    @Test fun expiredRenewalReceivesNewAccessWithoutProbingTheOnlyNode() = runBlocking {
+        val creates = AtomicInteger()
+        val firstExpiry = java.util.concurrent.atomic.AtomicLong()
+        val catalog = JSONObject().put("nodes", org.json.JSONArray().put(JSONObject()
+            .put("id", "88223344-2211-4411-8111-111111111111").put("name", "YT").put("country_code", "RU")))
+        val fixture = Fixture(nodes = catalog, measure = { error("Single-node admission must not probe") },
+            responseCode = { if (it.url.encodedPath.endsWith("/renew")) 409 else 200 }) { request ->
+            if (request.url.encodedPath.endsWith("/renew")) {
+                Thread.sleep((firstExpiry.get() - System.currentTimeMillis()).coerceAtLeast(0) + 10)
+                JSONObject().put("detail", "youtube_grant_closed")
+            } else if (creates.incrementAndGet() == 1) {
+                val expiresAt = System.currentTimeMillis() + 1_200
+                firstExpiry.set(expiresAt)
+                youtubeAccessFixture(expiresAt = expiresAt)
+            } else youtubeAccessFixture().put("grant_id", "99223344-2211-4411-8111-111111111111")
+        }
+        try {
+            fixture.connection.start(settings())
+            waitUntil { creates.get() == 2 && fixture.changes.get() == 3 && fixture.connection.configFor(settings()) != null }
+            assertTrue(fixture.requests.any { it.url.encodedPath.endsWith("/renew") })
+            val requests = fixture.requests.filter { it.url.encodedPath == "/v1/vpn/youtube-access" }.map { request ->
+                JSONObject(okio.Buffer().also { request.body!!.writeTo(it) }.readUtf8())
+            }
+            assertEquals(2, requests.map { it.getString("request_id") }.toSet().size)
+            assertTrue(requests.none { it.has("node_rtt_samples") })
+        } finally { fixture.close() }
+    }
+
+    @Test fun failedChannelRequestsAnotherNodeAfterTwoDataProbes() = runBlocking {
+        val firstNode = "88223344-2211-4411-8111-111111111111"
+        val nextNode = "99223344-2211-4411-8111-111111111111"
+        val nextGrant = "77223344-2211-4411-8111-111111111111"
+        val attempts = AtomicInteger()
+        val creates = AtomicInteger()
+        val fixture = Fixture(probe = { attempts.incrementAndGet() > 2 }) { request ->
+            if (request.url.encodedPath == "/v1/vpn/youtube-access") {
+                if (creates.incrementAndGet() == 1) youtubeAccessFixture().put("node_id", firstNode)
+                else youtubeAccessFixture("pending").put("node_id", nextNode).put("grant_id", nextGrant)
+            } else youtubeAccessFixture().put("node_id", nextNode).put("grant_id", nextGrant)
+        }
+        try {
+            fixture.connection.start(settings())
+            waitUntil { attempts.get() == 3 && fixture.connection.configFor(settings()) != null }
+            val requests = fixture.requests.filter { it.url.encodedPath == "/v1/vpn/youtube-access" }
+            assertEquals(2, requests.size)
+            val replacement = JSONObject(okio.Buffer().also { requests.last().body!!.writeTo(it) }.readUtf8())
+            assertEquals(firstNode, replacement.getJSONArray("avoid_node_ids").getString(0))
+        } finally { fixture.close() }
+    }
+
     @Test fun expiredCoroutineWaitingForTheMonitorCannotClearARenewedLease() = runBlocking {
         val worker = java.util.concurrent.atomic.AtomicReference<Thread>()
         val dispatcher = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
@@ -318,6 +368,7 @@ class YoutubeConnectionTest {
         catalogStatus: Int = 200,
         measure: suspend (List<VpnServer>) -> Map<String, Int> = { emptyMap() },
         responseCode: (Request) -> Int = { 200 },
+        probe: suspend (YoutubeConnectionConfig) -> Boolean? = { null },
         response: (Request) -> JSONObject,
     ) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
@@ -344,7 +395,7 @@ class YoutubeConnectionTest {
                 .body(payload.toString().toResponseBody("application/json".toMediaType())).build()
         }.build()
         val connection = YoutubeConnection(context, scope, repository,
-            { BackendApiClient(client, "https://api.example", challengeSigner = { "signature" }) }, { changes.incrementAndGet() }, measure)
+            { BackendApiClient(client, "https://api.example", challengeSigner = { "signature" }) }, { changes.incrementAndGet() }, measure, probe)
         fun close() { connection.stop(); scope.cancel() }
     }
 }

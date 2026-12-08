@@ -8,6 +8,7 @@ import android.os.PowerManager
 
 internal class VpnScreenStateMonitor(
     private val context: Context,
+    private val onUserPresent: () -> Unit = {},
     private val onScreenStateChanged: (Boolean) -> Unit,
 ) {
     private var registered = false
@@ -15,7 +16,10 @@ internal class VpnScreenStateMonitor(
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
-                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> updateScreenState(true)
+                Intent.ACTION_SCREEN_ON -> updateScreenState(true)
+                Intent.ACTION_USER_PRESENT -> {
+                    if (screenOn) onUserPresent() else updateScreenState(true)
+                }
                 Intent.ACTION_SCREEN_OFF -> updateScreenState(false)
                 PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED -> updateScreenState(isInteractive())
             }

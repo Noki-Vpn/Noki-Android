@@ -86,10 +86,16 @@ internal class VpnWatchdogController(
         activeOwner = updated
         activeProbe = null
         wakeProbeOwner = null
+        failureCount = 0
         probe?.cancel()
         scheduler.cancel(scheduleOwner)
         scheduleNext(updated)
         launchOwnedProbe(updated, snapshot, fromWake = true)
+    }
+
+    @Synchronized
+    fun discardProbe(owner: ConnectedWatchdogPolicy.Owner) {
+        if (activeOwner == owner) resetNetworkEvidence(preserveHealthyEvidence = true)
     }
 
     @Synchronized

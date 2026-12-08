@@ -356,6 +356,10 @@ class AdaptiveScreenLayoutTest {
                 delay.set(sample)
                 refreshVisibleScreenData(AppDestination.HOME,
                     { latency -> viewModel.refreshAllData(refreshClientLatency = latency) }, {})
+                if (sample == 75) {
+                    assertEquals(39, serverMenuLocations(runtime.uiState.locations).single().servers.single().latencyMs)
+                    assertEquals("39", currentMetrics(runtime.uiState, HomeDeviceTrafficSnapshot()).latency)
+                }
                 kotlinx.coroutines.withTimeout(5_000) {
                     while (runtime.uiState.locations.single().servers.single().latencyMs != sample) kotlinx.coroutines.yield()
                 }
@@ -726,16 +730,16 @@ class AdaptiveScreenLayoutTest {
             AdvancedSettingsScreen(state.copy(advancedSettings = rules), viewModel, rememberPrismalGlassLayer(),
                 liveGlassEnabled = false, showBackground = false)
         }.use {
-            compose.onNodeWithText("домен всегда без ВПН").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("домен всегда без VPN").performScrollTo().assertIsDisplayed()
             compose.onNodeWithText("1").assertIsDisplayed()
             saveImage("advanced-rule-count-phone")
 
             compose.runOnIdle { rules = defaults.copy(bypassDomains = defaults.bypassDomains + "domain:example.com") }
-            compose.onNodeWithText("домена всегда без ВПН").assertIsDisplayed()
+            compose.onNodeWithText("домена всегда без VPN").assertIsDisplayed()
             compose.onNodeWithText("2").assertIsDisplayed()
 
             compose.runOnIdle { rules = defaults.copy(bypassDomains = emptyList()) }
-            compose.onNodeWithText("доменов всегда без ВПН").assertIsDisplayed()
+            compose.onNodeWithText("доменов всегда без VPN").assertIsDisplayed()
             compose.onAllNodesWithText("0").assertCountEquals(2)
         }
     }

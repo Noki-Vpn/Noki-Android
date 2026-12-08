@@ -109,7 +109,7 @@ private fun AppUiRuntime.applyRouteSelection(next: AppUiState) {
     previousLatencyJob?.cancel()
     clientLatencyRefreshJob = null
     clientLatencyRefreshTarget = null
-    clientLatencyRefreshNetworkSignature = null
+    clientLatencyNetworkSignature = null
     clientLatencyByTarget = emptyMap()
     val persisted = settingsMutationCoordinator.persistUiFields(next)
     uiState = withFreeTrafficLimitNotice(BackendSyncCoordinator.withCachedClientLatencies(next.copy(

@@ -87,8 +87,10 @@ internal class AppUiRuntime(
                 deviceName = request.deviceName,
                 logsText = request.logsText,
                 incident = request.incident,
+                attachments = request.attachments,
             )
         },
+        repository = repository,
     )
     internal val androidUpdateCoordinator = AndroidUpdateCoordinator(
         app = application,
@@ -133,7 +135,7 @@ internal class AppUiRuntime(
     internal var runtimeSettingsSyncJob: Job? = null
     internal var clientLatencyRefreshJob: Job? = null
     internal var clientLatencyRefreshTarget: List<String>? = null
-    internal var clientLatencyRefreshNetworkSignature: String? = null
+    internal var clientLatencyNetworkSignature: String? = null
     internal var sessionOperationJob: Job? = null
     internal var sessionOperationAllowsReplacement: Boolean = false
     internal var logUploadJob: Job? = null
@@ -401,7 +403,7 @@ internal class AppUiRuntime(
                 screenStack = firstScreenStack,
                 androidUpdate = uiState.androidUpdate.copy(
                     isDownloading = download != null && !download.state.isFinished,
-                    isReadyToInstall = androidUpdateCoordinator.readyFile(download) != null,
+                    isReadyToInstall = androidUpdateCoordinator.readyFile(download, uiState.androidUpdate.update) != null,
                 ),
             )
 
@@ -411,7 +413,7 @@ internal class AppUiRuntime(
                     advanceAndroidUpdateRevision()
                     uiState = uiState.copy(androidUpdate = uiState.androidUpdate.copy(
                         isDownloading = work != null && !work.state.isFinished,
-                        isReadyToInstall = androidUpdateCoordinator.readyFile(work) != null,
+                        isReadyToInstall = androidUpdateCoordinator.readyFile(work, uiState.androidUpdate.update) != null,
                         error = if (work?.state == androidx.work.WorkInfo.State.FAILED) {
                             work.outputData.getString("error")
                         } else uiState.androidUpdate.error,

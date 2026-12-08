@@ -27,10 +27,13 @@ import com.noki.vpn.data.AppLanguage
 import com.noki.vpn.data.BackendAndroidUpdate
 import com.noki.vpn.data.BackendApiClient
 import com.noki.vpn.data.SettingsRepository
+import com.noki.vpn.data.sha256Hex
 import java.io.File
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 
 private const val APK_MIME_TYPE = "application/vnd.android.package-archive"
 
@@ -88,9 +91,13 @@ class AndroidUpdateWorker(context: Context, parameters: WorkerParameters) : Coro
                 val latest = repository.load()
                 check(latest.isAuthenticated && latest.backendDeviceId == settings.backendDeviceId) { "auth_required" }
             }
-            val uri = FileProvider.getUriForFile(applicationContext, "${applicationContext.packageName}.fileprovider", file)
+            val action = AppNotificationAction.OpenSecurityUpdate
             val installIntent = PendingIntent.getActivity(applicationContext, 235,
-                coordinator.buildInstallerIntent(uri), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                Intent(applicationContext, MainActivity::class.java).apply {
+                    putExtra(MainActivity.EXTRA_APP_NOTIFICATION_ACTION, action.wireValue)
+                    putExtra(MainActivity.EXTRA_APP_NOTIFICATION_ACTION_NONCE,
+                        AppNotificationActionNonceStore.issue(applicationContext, action = action))
+                }, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             if (Build.VERSION.SDK_INT < 33 || androidx.core.content.ContextCompat.checkSelfPermission(
                     applicationContext, android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
                 manager.notify(READY_NOTIFICATION, NotificationCompat.Builder(applicationContext, CHANNEL)
@@ -99,7 +106,7 @@ class AndroidUpdateWorker(context: Context, parameters: WorkerParameters) : Coro
                 .setContentText(if (russian) "Нажмите, чтобы установить ${update.versionName}" else "Tap to install ${update.versionName}")
                     .setContentIntent(installIntent).setAutoCancel(true).build())
             }
-            Result.success(workDataOf("version_code" to versionCode, "filename" to file.name))
+            Result.success(workDataOf("version_code" to versionCode, "filename" to file.name, "sha256" to update.apkSha256))
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -307,7 +314,7 @@ internal class AndroidUpdateCoordinator(
             currentVersionName = currentVersionName,
             update = uiUpdate,
             isDownloading = download != null && !download.state.isFinished,
-            isReadyToInstall = readyFile(download) != null,
+            isReadyToInstall = readyFile(download, uiUpdate) != null,
             error = download?.takeIf { it.state == WorkInfo.State.FAILED }?.outputData?.getString("error"),
         ).retainRequirement(fallbackState)
     }
@@ -333,27 +340,45 @@ internal class AndroidUpdateCoordinator(
         .getWorkInfosForUniqueWorkFlow(AndroidUpdateWorker.WORK_NAME)
         .map { items -> items.firstOrNull { !it.state.isFinished } ?: items.maxByOrNull { it.outputData.getLong("version_code", 0) } }
 
-    internal fun readyFile(work: WorkInfo?): File? {
+    internal fun readyFile(work: WorkInfo?, update: AndroidUpdateInfo?): File? {
+        if (update == null || update.versionCode <= repository.currentAppVersionCode()) return null
         if (work?.state != WorkInfo.State.SUCCEEDED) return null
-        if (work.outputData.getLong("version_code", 0) <= repository.currentAppVersionCode()) return null
-        val name = work.outputData.getString("filename") ?: return null
-        if (name != File(name).name) return null
-        return File(androidUpdateDirectory(), name).takeIf { it.isFile && it.length() > 0 }
+        if (work.outputData.getLong("version_code", 0) != update.versionCode) return null
+        val file = androidUpdateFile(update)
+        if (work.outputData.getString("filename") != file.name) return null
+        val expected = update.apkSha256?.trim()?.takeIf(String::isNotEmpty)
+        if (expected != null && !expected.equals(work.outputData.getString("sha256")?.trim(), ignoreCase = true)) return null
+        return file.takeIf { it.isFile && it.length() > 0 && (update.apkSizeBytes == null || it.length() == update.apkSizeBytes) }
     }
 
-    internal suspend fun launchReadyUpdate(explicit: Boolean): Boolean {
-        val work = observeDownloads().first() ?: return false
-        val file = readyFile(work) ?: return false
+    internal enum class LaunchResult { Unavailable, Skipped, Launched, Failed }
+
+    internal suspend fun launchReadyUpdate(
+        work: WorkInfo?,
+        update: AndroidUpdateInfo,
+        explicit: Boolean,
+        isCurrent: () -> Boolean,
+    ): LaunchResult {
+        val file = readyFile(work, update) ?: return LaunchResult.Unavailable
+        val workId = checkNotNull(work).id.toString()
         val preferences = app.getSharedPreferences("android_update_install", Context.MODE_PRIVATE)
-        if (!explicit && preferences.getString("launched", null) == work.id.toString()) return false
-        if (!app.packageManager.canRequestPackageInstalls()) return false
+        if (!explicit && preferences.getString("launched", null) == workId) return LaunchResult.Skipped
+        if (!app.packageManager.canRequestPackageInstalls()) return LaunchResult.Skipped
+        update.apkSha256?.trim()?.takeIf(String::isNotEmpty)?.let { expected ->
+            val verified = withContext(Dispatchers.IO) {
+                runCatching { expected.equals(sha256Hex(file), ignoreCase = true) }.getOrDefault(false)
+            }
+            if (!verified) return LaunchResult.Unavailable
+        }
+        if (!isCurrent()) return LaunchResult.Skipped
+        if (!explicit && preferences.getString("launched", null) == workId) return LaunchResult.Skipped
         try {
             launchInstaller(file)
-            preferences.edit().putString("launched", work.id.toString()).apply()
-            return true
+            preferences.edit().putString("launched", workId).apply()
+            return LaunchResult.Launched
         } catch (error: Exception) {
             logEvent(AndroidUpdateLogEvent("installer_launch_failed", errorType = error.javaClass.simpleName))
-            return false
+            return LaunchResult.Failed
         }
     }
 

@@ -42,11 +42,11 @@ import com.noki.vpn.data.ServerLocation
 import com.noki.vpn.data.ServerSelectionMode
 import com.noki.vpn.data.UserProfile
 import com.noki.vpn.data.VpnConnectionState
+import com.noki.vpn.data.ruCountryDisplayName
 import com.noki.vpn.data.usesRuForeignNodeCatalog
 import com.noki.vpn.R
 import com.styropyr0.prismal.sources.PrismalGlassLayer
 import kotlin.math.max
-import java.util.Locale
 
 internal fun homeSelectedLocation(
     locations: List<ServerLocation>,
@@ -110,8 +110,6 @@ internal fun homeServerSubtitle(state: AppUiState): String? {
     val usesRuCatalog = usesRuForeignNodeCatalog(ruRelay, state.ruForeignNodes)
     val selectedLocation = homeSelectedLocation(state.locations, state.userProfile)
     val unavailable = tr(language, "Сервер недоступен", "Server unavailable")
-    fun countryName(code: String?): String? = code?.takeIf { it.isNotBlank() }
-        ?.let { Locale("", it).getDisplayCountry(Locale(language.tag)) }
     fun nodeName(id: String?): String? = if (usesRuCatalog) {
         state.ruForeignNodes.firstOrNull { it.id == id }?.name
     } else state.locations.flatMap { it.servers }.firstOrNull { it.id == id }?.name
@@ -139,7 +137,8 @@ internal fun homeServerSubtitle(state: AppUiState): String? {
                 it.id == state.userProfile.selectedNodeId ||
                     it.locationCode.equals(state.userProfile.selectedServerCode, true)
             }?.name
-        ruRelay -> countryName(state.userProfile.selectedCountryCode) ?: unavailable
+        ruRelay -> state.userProfile.selectedCountryCode.takeIf { it.isNotBlank() }
+            ?.let { state.ruForeignNodes.ruCountryDisplayName(it, language, state.locations) } ?: unavailable
         else -> null
     }
     val route = if (multiHop != null) "${hopLabel(multiHop.entry)} → $destination" else destination

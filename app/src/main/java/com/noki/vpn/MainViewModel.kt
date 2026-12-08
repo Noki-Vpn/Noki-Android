@@ -8,6 +8,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import com.noki.vpn.data.AccentPalette
 import com.noki.vpn.data.AppFilterMode
@@ -83,11 +84,19 @@ class MainViewModel(
     fun installAndroidUpdate() = runtime.installAndroidUpdate()
 
     internal suspend fun observeDownloadedAndroidUpdates() {
-        runtime.androidUpdateCoordinator.observeDownloads().collect {
-            if (runtime.uiState.isReady && runtime.uiState.isAuthenticated) {
-                runtime.androidUpdateCoordinator.launchReadyUpdate(explicit = false)
-            }
+        val offeredUpdate = snapshotFlow {
+            runtime.uiState.takeIf { it.isReady && it.isAuthenticated && !it.androidUpdate.isChecking }
+                ?.androidUpdate?.update
         }
+        combine(runtime.androidUpdateCoordinator.observeDownloads(), offeredUpdate) { work, update -> work to update }
+            .collect { (work, update) ->
+                val attempt = runtime.authSessionCoordinator.attempt() ?: return@collect
+                if (update == null) return@collect
+                runtime.androidUpdateCoordinator.launchReadyUpdate(work, update, explicit = false) {
+                    runtime.authSessionCoordinator.isCurrent(attempt) && !runtime.uiState.androidUpdate.isChecking &&
+                        runtime.uiState.androidUpdate.update == update
+                }
+            }
     }
 
     fun showCurrentDeviceAccessDenied() = runtime.showCurrentDeviceAccessDenied()

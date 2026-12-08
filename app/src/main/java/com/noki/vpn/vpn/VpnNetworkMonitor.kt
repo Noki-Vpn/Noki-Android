@@ -14,7 +14,7 @@ internal class VpnNetworkMonitor(
     private val source: () -> UnderlyingNetworkObservation<UnderlyingNetworkSnapshot>,
     private val scheduler: DelayedTaskScheduler,
     private val debounceMillis: Long,
-    private val register: ((() -> Unit) -> AutoCloseable?),
+    private val register: (((Network?) -> Unit) -> AutoCloseable?),
 ) {
     private val lifecycleLock = ReentrantLock()
     private val callbacksIdle = lifecycleLock.newCondition()
@@ -30,7 +30,10 @@ internal class VpnNetworkMonitor(
 
     val isStarted: Boolean get() = lifecycleLock.withLock { startedEpoch != 0L }
 
-    fun start(onObservation: (UnderlyingNetworkObservation<UnderlyingNetworkSnapshot>) -> Unit) {
+    fun start(
+        onNetworkLost: (Network) -> Unit = {},
+        onObservation: (UnderlyingNetworkObservation<UnderlyingNetworkSnapshot>) -> Unit,
+    ) {
         stop()
         val epoch = lifecycleLock.withLock {
             nextEpoch = if (nextEpoch == Long.MAX_VALUE) 1L else nextEpoch + 1L
@@ -39,7 +42,7 @@ internal class VpnNetworkMonitor(
             validationRecheckAttempt = 0
             startedEpoch
         }
-        val newRegistration = register { scheduleSnapshot(epoch) }
+        val newRegistration = register { lost -> scheduleSnapshot(epoch, lost, onNetworkLost) }
         val staleRegistration = lifecycleLock.withLock {
             if (isCurrent(epoch)) {
                 registration = newRegistration
@@ -76,7 +79,7 @@ internal class VpnNetworkMonitor(
         emitCurrentObservation(epoch)
     }
 
-    private fun scheduleSnapshot(epoch: Long) {
+    private fun scheduleSnapshot(epoch: Long, lost: Network?, onNetworkLost: (Network) -> Unit) {
         if (!beginCallback(epoch)) return
         try {
             val shouldSchedule = lifecycleLock.withLock {
@@ -85,6 +88,7 @@ internal class VpnNetworkMonitor(
                 true
             }
             if (!shouldSchedule) return
+            lost?.let(onNetworkLost)
             scheduler.cancel(validationRecheckOwner)
             scheduler.schedule(debounceOwner, debounceMillis) {
                 emitCurrentObservation(epoch)
@@ -183,18 +187,18 @@ internal class VpnNetworkMonitor(
             )
         }
 
-        private fun ConnectivityManager.registerChangeCallback(onChanged: () -> Unit): AutoCloseable? {
+        private fun ConnectivityManager.registerChangeCallback(onChanged: (Network?) -> Unit): AutoCloseable? {
             val callback = object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) = onChanged()
+                override fun onAvailable(network: Network) = onChanged(null)
 
-                override fun onLost(network: Network) = onChanged()
+                override fun onLost(network: Network) = onChanged(network)
 
-                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) = onChanged()
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) = onChanged(null)
 
                 override fun onCapabilitiesChanged(
                     network: Network,
                     networkCapabilities: NetworkCapabilities,
-                ) = onChanged()
+                ) = onChanged(null)
             }
             val request = NetworkRequest.Builder()
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)

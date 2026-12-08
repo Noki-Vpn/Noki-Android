@@ -42,6 +42,12 @@ internal class AndroidUnderlyingNetworkSource(
                 kind = selected.kind,
                 signature = connectionSignature(selected.value, selected.kind, linkProperties),
                 vpnShouldBeMetered = vpnShouldBeMetered,
+                dnsSignature = listOf(
+                    linkProperties?.dnsServers.orEmpty().joinToString(",") { it.hostAddress.orEmpty() },
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        "${linkProperties?.isPrivateDnsActive}:${linkProperties?.privateDnsServerName}"
+                    } else "",
+                ).joinToString("|"),
                 details = buildString {
                     append("vpn_metered=$vpnShouldBeMetered; networks=")
                     append(selected.kind.name.lowercase(Locale.ROOT))

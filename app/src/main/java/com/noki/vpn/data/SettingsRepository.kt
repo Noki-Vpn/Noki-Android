@@ -48,6 +48,7 @@ class SettingsRepository(private val context: Context) : VpnSessionStore, Endpoi
     private val settingsCodec = StoredSettingsCodec(::defaultSettings)
     private val cipher = SettingsCipher()
     private val markersStore = SettingsMarkersStore(preferences, ::appVersionCode)
+    internal val coreLogs by lazy { CoreLogStore.forContext(context) }
 
     internal fun ensureSupportGuestToken(): String = synchronized(SETTINGS_LOCK) {
         val key = "support_guest_token_encrypted_v1"
@@ -64,6 +65,10 @@ class SettingsRepository(private val context: Context) : VpnSessionStore, Endpoi
     fun saveInstallOnboardingStep(step: InstallOnboardingStep) = markersStore.saveInstallOnboardingStep(step)
 
     fun clearVpnRuntimeState() = markersStore.clearVpnRuntimeState()
+
+    internal fun vpnRunRequested() = markersStore.vpnRunRequested()
+
+    internal fun setVpnRunRequested(requested: Boolean) = markersStore.setVpnRunRequested(requested)
 
     fun claimFreeTrialNotification(userId: String) = markersStore.claimFreeTrialNotification(userId)
 
@@ -147,6 +152,25 @@ class SettingsRepository(private val context: Context) : VpnSessionStore, Endpoi
         runCatching { JSONObject(checkNotNull(cipher.decrypt(encrypted))) }.getOrNull()
     }
 
+    internal fun readRuWireGuardKeyId(userId: String, deviceId: String, publicKey: String): String? =
+        preferences.getString(KEY_RU_WIREGUARD_REGISTRATION, null)?.let { encrypted ->
+            runCatching { JSONObject(checkNotNull(cipher.decrypt(encrypted))) }.getOrNull()
+        }?.takeIf {
+            it.optString("user_id") == userId && it.optString("device_id") == deviceId && it.optString("public_key") == publicKey
+        }?.optBackendString("key_id")
+
+    internal fun saveRuWireGuardKeyId(userId: String, deviceId: String, publicKey: String, keyId: String) = synchronized(RU_WIREGUARD_REVOKE_LOCK) {
+        val registration = JSONObject().put("user_id", userId).put("device_id", deviceId)
+            .put("public_key", publicKey).put("key_id", keyId)
+        preferences.edit().putString(KEY_RU_WIREGUARD_REGISTRATION, cipher.encrypt(registration.toString())).apply()
+    }
+
+    internal fun clearRuWireGuardKeyId(userId: String, deviceId: String, publicKey: String, keyId: String) = synchronized(RU_WIREGUARD_REVOKE_LOCK) {
+        if (readRuWireGuardKeyId(userId, deviceId, publicKey) == keyId) {
+            preferences.edit().remove(KEY_RU_WIREGUARD_REGISTRATION).apply()
+        }
+    }
+
     private fun ruEntryReleaseOwner(entry: JSONObject): List<String> = listOf(
         entry.optString("user_id"), entry.optString("device_id"), entry.optString("relay_node_id"),
         entry.optString("public_key_id"), entry.getJSONObject("wireguard").getString("address"),
@@ -187,6 +211,22 @@ class SettingsRepository(private val context: Context) : VpnSessionStore, Endpoi
         val json = RuWireGuardSessionJsonParser.encodeEntryCredential(credential)
             .put("user_id", userId).put("device_id", deviceId).put("public_key", publicKey)
             .put("exits", JSONArray(exits.map { exit -> JSONObject().put("id", exit.id).put("name", exit.name).put("country_code", exit.countryCode) }))
+        synchronized(RU_WIREGUARD_REVOKE_LOCK) { persistRuEntry(json) }
+    }
+
+    internal fun updateRenewedRuEntry(userId: String, deviceId: String, previous: RuEntryCredential, renewed: RuEntryCredential) {
+        synchronized(RU_WIREGUARD_REVOKE_LOCK) {
+            val cached = ruEntryForStop() ?: return
+            if (cached.optString("user_id") != userId || cached.optString("device_id") != deviceId ||
+                runCatching { RuWireGuardSessionJsonParser.parseEntryCredential(cached) }.getOrNull() != previous
+            ) return
+            persistRuEntry(RuWireGuardSessionJsonParser.encodeEntryCredential(renewed)
+                .put("user_id", userId).put("device_id", deviceId).put("public_key", cached.getString("public_key"))
+                .put("exits", cached.optJSONArray("exits") ?: JSONArray()))
+        }
+    }
+
+    private fun persistRuEntry(json: JSONObject) {
         check(preferences.edit().putString("ru_entry_credential", cipher.encrypt(json.toString())).commit()) {
             "ru_entry_credential_persist_failed"
         }
@@ -420,6 +460,23 @@ class SettingsRepository(private val context: Context) : VpnSessionStore, Endpoi
     }
 
     fun exportAppLogs(): String = AppLogStore.export(loadAppLogs())
+
+    internal fun attachCoreLogs(onLevelChanged: (String) -> Unit, onConsentChanged: () -> Unit): CoreLogStore.Capture =
+        synchronized(SETTINGS_LOCK) {
+            coreLogs.attach(loadSettingsLocked(), onLevelChanged, onConsentChanged)
+        }
+
+    internal fun snapshotCoreLogs(token: String, deviceId: String?, manual: Boolean): CoreLogStore.Batch? =
+        synchronized(SETTINGS_LOCK) {
+            val settings = loadSettingsLocked()
+            coreLogs.applySettings(settings)
+            coreLogs.snapshot(settings, token, deviceId, manual)
+        }
+
+    internal fun recordRuCoreDiagnostics(consentGeneration: Long, blocks: List<String>) = synchronized(SETTINGS_LOCK) {
+        if (!coreLogs.isCurrentConsent(consentGeneration)) return@synchronized
+        for (details in blocks) recordAppLog(category = "vpn_core", message = "ru_native_diagnostic", details = details)
+    }
 
     override fun loadEndpointHealth(): Map<String, EndpointHealth> {
         return synchronized(ENDPOINT_HEALTH_LOCK) {
@@ -778,6 +835,10 @@ class SettingsRepository(private val context: Context) : VpnSessionStore, Endpoi
                 clearAutomaticTelemetry(editor)
             }
             check(editor.commit()) { "auth_settings_transition_persist_failed" }
+            if (!transition.refreshCommitted && !previous.hasSameAuthSessionAs(transition.settings)) {
+                coreLogs.invalidate()
+            }
+            coreLogs.applySettings(transition.settings)
             transition
         }
     }
@@ -799,6 +860,13 @@ class SettingsRepository(private val context: Context) : VpnSessionStore, Endpoi
             putString(SETTINGS_ENCRYPTED_KEY, cipher.encrypt(settingsCodec.encode(settings)))
             remove(KEY_SETTINGS)
         }
+        if (previous.advancedSettings.connectionLogsEnabled != settings.advancedSettings.connectionLogsEnabled ||
+            previous.advancedSettings.errorLogsEnabled != settings.advancedSettings.errorLogsEnabled ||
+            previous.isAuthenticated != settings.isAuthenticated ||
+            previous.backendAccessToken.isNullOrBlank() != settings.backendAccessToken.isNullOrBlank() ||
+            previous.userProfile.backendUserId != settings.userProfile.backendUserId ||
+            previous.backendDeviceId != settings.backendDeviceId
+        ) coreLogs.applySettings(settings)
     }
 
     private fun clearAutomaticTelemetry(editor: android.content.SharedPreferences.Editor) {
@@ -1032,6 +1100,7 @@ class SettingsRepository(private val context: Context) : VpnSessionStore, Endpoi
         const val KEY_ENDPOINT_HEALTH_LAST_HEARTBEAT_AT = "endpoint_health_last_heartbeat_at"
         const val KEY_ENDPOINT_ROTATION_PREFIX = "endpoint_rotation_"
         const val KEY_TEMPORARY_VPN_LEASE_ENCRYPTED = "temporary_vpn_lease_encrypted_v1"
+        const val KEY_RU_WIREGUARD_REGISTRATION = "ru_wireguard_registration_encrypted_v1"
         const val KEY_TEMPORARY_VPN_PENDING_REVOKE_ENCRYPTED =
             "temporary_vpn_pending_revoke_encrypted_v1"
         const val KEY_RU_WIREGUARD_PENDING_REVOKE = "ru_wireguard_pending_revoke_encrypted_v1"

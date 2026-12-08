@@ -1,5 +1,6 @@
 package com.noki.vpn.data
 
+import java.util.Locale
 import org.json.JSONObject
 
 data class RuRelayCatalogEntry(
@@ -20,7 +21,21 @@ data class RuRelayCatalogEntry(
 /** Eligible physical overlay participants; no location or proxy listener is invented. */
 data class RuForeignNode(val id: String, val name: String, val countryCode: String, val latencyMs: Int? = null,
     val selectionWeight: Int = 1, val metricsAt: String? = null,
-    val probeHost: String? = null, val probePort: Int? = null, val probeIp: String? = null)
+    val probeHost: String? = null, val probePort: Int? = null, val probeIp: String? = null,
+    val nameRu: String? = null, val nameEn: String? = null)
+
+internal fun List<RuForeignNode>.ruCountryDisplayName(
+    countryCode: String,
+    language: AppLanguage,
+    locations: List<ServerLocation>,
+): String {
+    val configuredName = firstOrNull { it.countryCode.equals(countryCode, true) }?.let {
+        if (language == AppLanguage.RU) it.nameRu else it.nameEn
+    }
+    return configuredName?.takeIf { it.isNotBlank() }
+        ?: locations.firstOrNull { it.countryCode.equals(countryCode, true) }?.country?.takeIf { it.isNotBlank() }
+        ?: Locale("", countryCode).getDisplayCountry(Locale(language.tag)).ifBlank { countryCode }
+}
 
 // Inventory selection does not change the RU runtime or its route admission.
 internal fun usesRuForeignNodeCatalog(ruRelayEnabled: Boolean, foreignNodes: List<RuForeignNode>): Boolean =
@@ -82,7 +97,8 @@ object RuRelayCatalogJsonParser {
             }
             RuForeignNode(id, name, country, selectionWeight = item.selectionWeight(), metricsAt = item.optBackendString("metrics_at"),
                 probeHost = item.optBackendString("probe_host"), probePort = item.optBackendInt("probe_port")?.takeIf { it in 1..65535 },
-                probeIp = item.optBackendString("probe_ip"))
+                probeIp = item.optBackendString("probe_ip"),
+                nameRu = item.optBackendString("name_ru"), nameEn = item.optBackendString("name_en"))
         }
         require(foreignNodes.map { it.id }.toSet().size == foreignNodes.size) { "ru_foreign_node_duplicate" }
         return RuRelayCatalog(exitNodeId, relays, entryNodeId, expectedRouteVersion, foreignNodes)

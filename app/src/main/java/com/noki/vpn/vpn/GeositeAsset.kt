@@ -17,27 +17,26 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
-import java.net.Inet6Address
-import java.net.InetAddress
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Installs the verified geosite and GeoIP release as one atomic snapshot. */
+/** Installs the verified GeoSite release as one atomic snapshot. */
 internal object GeositeAsset {
     private const val NAME = "geodata.zip"
     private const val MAX_BYTES = 32 * 1024 * 1024
-    private const val MAX_MANIFEST_BYTES = 4 * 1024
-    private val mandatorySuffixes = setOf("ru", "su", "xn--p1ai")
     private var validatedDigest: String? = null
 
-    data class Snapshot(val version: String, val geosite: ByteArray, val russianCidrs: List<String>)
+    data class Snapshot(val version: String, val geosite: ByteArray,
+        val legacyDigest: String? = null, val needsCompaction: Boolean = false)
 
     fun file(context: Context): File = File(context.noBackupFilesDir, NAME)
 
@@ -58,7 +57,11 @@ internal object GeositeAsset {
 
     @Synchronized
     fun ensureBundledFallback(context: Context) {
-        if (runCatching { AtomicFile(file(context)).openRead().use(::decodeRelease) }.isSuccess) return
+        val cached = runCatching { AtomicFile(file(context)).openRead().use(::decodeRelease) }.getOrNull()
+        if (cached != null) {
+            if (cached.needsCompaction) writeRelease(context, packRelease(cached))
+            return
+        }
         val bytes = context.assets.open(NAME).use { it.readBytes() }
         install(context, bytes)
     }
@@ -67,6 +70,10 @@ internal object GeositeAsset {
     fun install(context: Context, bytes: ByteArray, expectedVersion: String? = null) {
         val release = ByteArrayInputStream(bytes).use(::decodeRelease)
         require(expectedVersion == null || release.version == expectedVersion) { "geodata_version_mismatch" }
+        writeRelease(context, if (release.needsCompaction) packRelease(release) else bytes)
+    }
+
+    private fun writeRelease(context: Context, bytes: ByteArray) {
         val atomic = AtomicFile(file(context))
         val output = atomic.startWrite()
         try {
@@ -80,72 +87,63 @@ internal object GeositeAsset {
 
     internal fun decodeRelease(input: InputStream): Snapshot {
         val entries = mutableMapOf<String, ByteArray>()
+        val seen = hashSetOf<String>()
+        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
         ZipInputStream(input).use { zip ->
             while (true) {
                 val entry = zip.nextEntry ?: break
                 val limit = when (entry.name) {
-                    "manifest.json" -> MAX_MANIFEST_BYTES
+                    "manifest.json" -> 4096
                     "geosite.dat", "geoip.dat" -> MAX_BYTES
                     else -> error("geodata_member_invalid")
                 }
-                require(!entry.isDirectory && entry.name !in entries && entry.size <= limit) { "geodata_member_invalid" }
-                val bytes = ByteArrayOutputStream()
-                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                require(!entry.isDirectory && seen.add(entry.name) && entry.size <= limit) { "geodata_member_invalid" }
+                // Older server releases still carry the unused IP member. Drain it without retaining it.
+                val bytes = if (entry.name == "geoip.dat") null else ByteArrayOutputStream()
+                var total = 0
                 while (true) {
-                    val count = zip.read(buffer, 0, minOf(buffer.size, limit - bytes.size() + 1))
+                    val count = zip.read(buffer, 0, minOf(buffer.size, limit - total + 1))
                     if (count < 0) break
-                    require(bytes.size() + count <= limit) { "geodata_member_size_invalid" }
-                    bytes.write(buffer, 0, count)
+                    total += count
+                    require(total <= limit) { "geodata_member_size_invalid" }
+                    bytes?.write(buffer, 0, count)
                 }
-                entries[entry.name] = bytes.toByteArray()
+                if (bytes != null) entries[entry.name] = bytes.toByteArray()
             }
         }
-        require(entries.size == 3) { "geodata_members_missing" }
-        val manifest = JSONObject(entries.getValue("manifest.json").toString(StandardCharsets.UTF_8))
-        val geosite = entries.getValue("geosite.dat")
-        val geoip = entries.getValue("geoip.dat")
-        fun checkedDigest(name: String, bytes: ByteArray): String {
-            val member = manifest.getJSONObject(name)
-            val digest = sha256(bytes)
-            require(member.getInt("size_bytes") == bytes.size && member.getString("sha256") == digest) {
-                "geodata_checksum_mismatch"
-            }
-            return digest
+        require(entries.size == 2) { "geodata_members_missing" }
+        val manifest = JSONObject(entries.getValue("manifest.json").decodeToString())
+        val site = entries.getValue("geosite.dat")
+        val metadata = manifest.getJSONObject("geosite")
+        val digest = sha256(site)
+        require(site.size == metadata.getInt("size_bytes") && digest == metadata.getString("sha256")) {
+            "geodata_checksum_mismatch"
         }
-        val version = sha256("${checkedDigest("geosite", geosite)}:${checkedDigest("geoip", geoip)}"
-            .toByteArray(StandardCharsets.US_ASCII))
-        require(manifest.getString("version") == version) { "geodata_version_mismatch" }
-        val russianRule = DomainRulePolicy.RUSSIAN_RESOURCES_RULE
-        val domains = resolveDomains(geosite, setOf(russianRule)).getValue(russianRule)
-        val suffixes = domains.getJSONArray("domain_suffix")
-        require((0 until suffixes.length()).map(suffixes::getString).containsAll(mandatorySuffixes)) {
+        val legacyDigest = manifest.optJSONObject("geoip")?.getString("sha256")
+        require(legacyDigest == null || legacyDigest.matches(Regex("[0-9a-f]{64}"))) { "geodata_version_invalid" }
+        val version = legacyDigest?.let { sha256("$digest:$it".encodeToByteArray()) } ?: digest
+        require(version == manifest.getString("version")) { "geodata_version_mismatch" }
+        val ru = DomainRulePolicy.RUSSIAN_RESOURCES_RULE
+        val suffixes = resolveDomains(site, setOf(ru)).getValue(ru).getJSONArray("domain_suffix")
+        require((0 until suffixes.length()).map(suffixes::getString).containsAll(setOf("ru", "su", "xn--p1ai"))) {
             "geodata_russian_suffixes_missing"
         }
-        return Snapshot(version, geosite, resolveRussianCidrs(geoip))
+        return Snapshot(version, site, legacyDigest, "geoip.dat" in seen)
     }
 
-    private fun resolveRussianCidrs(bytes: ByteArray): List<String> {
-        val (_, _, category) = fields(bytes, 0, bytes.size).single().also { (field, wire) ->
-            require(field == 1 && wire == 2) { "geoip_list_invalid" }
-        }
-        val entries = fields(bytes, category.first, category.last + 1).toList()
-        val (_, _, code) = entries.single { (field, wire) -> field == 1 && wire == 2 }
-        require(text(bytes, code) == "RU" && entries.all { (field, wire) -> field in 1..2 && wire == 2 }) {
-            "geoip_category_invalid"
-        }
-        return entries.filter { it.first == 2 }.map { (_, _, cidr) ->
-            val parts = fields(bytes, cidr.first, cidr.last + 1).toList()
-            val (_, _, address) = parts.single { (field, wire) -> field == 1 && wire == 2 }
-            val (_, _, prefixRange) = parts.single { (field, wire) -> field == 2 && wire == 0 }
-            val octets = bytes.copyOfRange(address.first, address.last + 1)
-            val prefix = varint(bytes, prefixRange.first, prefixRange.last + 1).first
-            require(parts.size == 2 && octets.size in listOf(4, 16) && prefix in 1L..(8L * octets.size)) {
-                "geoip_cidr_invalid"
+    internal fun packRelease(release: Snapshot): ByteArray {
+        val manifest = JSONObject().put("version", release.version).put("geosite",
+            JSONObject().put("size_bytes", release.geosite.size).put("sha256", sha256(release.geosite)))
+        release.legacyDigest?.let { manifest.put("geoip", JSONObject().put("sha256", it)) }
+        val output = ByteArrayOutputStream()
+        ZipOutputStream(output).use { zip ->
+            for ((name, bytes) in listOf("manifest.json" to manifest.toString().encodeToByteArray(), "geosite.dat" to release.geosite)) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(bytes)
+                zip.closeEntry()
             }
-            val ip = if (octets.size == 4) InetAddress.getByAddress(octets)
-                else Inet6Address.getByAddress(null, octets, -1)
-            "${ip.hostAddress}/$prefix"
-        }.distinct().also { require(it.isNotEmpty()) { "geoip_ru_empty" } }
+        }
+        return output.toByteArray()
     }
 
     @Synchronized

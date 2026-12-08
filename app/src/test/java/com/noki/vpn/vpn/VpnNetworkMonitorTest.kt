@@ -1,5 +1,6 @@
 package com.noki.vpn.vpn
 
+import android.net.Network
 import com.noki.vpn.data.EndpointRankingPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -12,15 +13,15 @@ class VpnNetworkMonitorTest {
     @Test
     fun `wake refresh reads immediately and cancels the older debounce`() {
         val scheduler = RecordingScheduler()
-        var callback: (() -> Unit)? = null
+        var callback: ((Network?) -> Unit)? = null
         val emitted = mutableListOf<UnderlyingNetworkObservation<UnderlyingNetworkSnapshot>>()
         val monitor = VpnNetworkMonitor(
             source = { observation(UnderlyingNetworkAvailability.Validated, "awake") },
             scheduler = scheduler, debounceMillis = 25L,
             register = { callback = it; null },
         )
-        monitor.start(emitted::add)
-        callback?.invoke()
+        monitor.start(onObservation = emitted::add)
+        callback?.invoke(null)
         monitor.refresh()
         assertEquals(listOf("awake"), emitted.map { it.candidate?.signature })
         scheduler.runPending()
@@ -33,7 +34,7 @@ class VpnNetworkMonitorTest {
     @Test
     fun `network events coalesce to one latest immutable snapshot and stop cancels ownership`() {
         val scheduler = RecordingScheduler()
-        var registeredCallback: (() -> Unit)? = null
+        var registeredCallback: ((Network?) -> Unit)? = null
         var registrationClosed = false
         var snapshot = snapshot(signature = "wifi-old")
         val emitted = mutableListOf<UnderlyingNetworkObservation<UnderlyingNetworkSnapshot>>()
@@ -47,15 +48,15 @@ class VpnNetworkMonitorTest {
             },
         )
 
-        monitor.start(emitted::add)
-        registeredCallback?.invoke()
+        monitor.start(onObservation = emitted::add)
+        registeredCallback?.invoke(null)
         snapshot = snapshot(signature = "wifi-new")
-        registeredCallback?.invoke()
+        registeredCallback?.invoke(null)
         scheduler.runPending()
 
         assertEquals(listOf("wifi-new"), emitted.mapNotNull { it.candidate?.signature })
 
-        registeredCallback?.invoke()
+        registeredCallback?.invoke(null)
         monitor.stop()
         scheduler.runPending()
 
@@ -66,7 +67,7 @@ class VpnNetworkMonitorTest {
     @Test
     fun `unvalidated network is rechecked until validated without another Android callback`() {
         val scheduler = RecordingScheduler()
-        var registeredCallback: (() -> Unit)? = null
+        var registeredCallback: ((Network?) -> Unit)? = null
         val observations = ArrayDeque(
             listOf(
                 observation(UnderlyingNetworkAvailability.Unvalidated, "cell-pending"),
@@ -84,8 +85,8 @@ class VpnNetworkMonitorTest {
             },
         )
 
-        monitor.start(emitted::add)
-        registeredCallback?.invoke()
+        monitor.start(onObservation = emitted::add)
+        registeredCallback?.invoke(null)
         scheduler.runPending()
         assertEquals(listOf(UnderlyingNetworkAvailability.Unvalidated), emitted.map { it.availability })
         assertEquals(listOf(1_000L), scheduler.scheduledDelays)
@@ -102,7 +103,7 @@ class VpnNetworkMonitorTest {
     @Test
     fun `validation recheck backs off and stop cancels it`() {
         val scheduler = RecordingScheduler()
-        var registeredCallback: (() -> Unit)? = null
+        var registeredCallback: ((Network?) -> Unit)? = null
         val monitor = VpnNetworkMonitor(
             source = { observation(UnderlyingNetworkAvailability.Unvalidated, "cell-pending") },
             scheduler = scheduler,
@@ -114,7 +115,7 @@ class VpnNetworkMonitorTest {
         )
 
         monitor.start { }
-        registeredCallback?.invoke()
+        registeredCallback?.invoke(null)
         repeat(6) { scheduler.runPending() }
 
         assertEquals(listOf(1_000L, 2_000L, 4_000L, 8_000L, 15_000L, 15_000L), scheduler.scheduledDelays)
@@ -127,7 +128,7 @@ class VpnNetworkMonitorTest {
     @Test
     fun `callback released after stop does not read emit or reschedule`() {
         val scheduler = RecordingScheduler()
-        var registeredCallback: (() -> Unit)? = null
+        var registeredCallback: ((Network?) -> Unit)? = null
         val sourceReads = AtomicInteger()
         val emitted = mutableListOf<UnderlyingNetworkObservation<UnderlyingNetworkSnapshot>>()
         val monitor = VpnNetworkMonitor(
@@ -145,11 +146,11 @@ class VpnNetworkMonitorTest {
         val callbackPaused = CountDownLatch(1)
         val releaseCallback = CountDownLatch(1)
 
-        monitor.start(emitted::add)
+        monitor.start(onObservation = emitted::add)
         val callbackThread = Thread {
             callbackPaused.countDown()
             releaseCallback.await()
-            requireNotNull(registeredCallback).invoke()
+            requireNotNull(registeredCallback).invoke(null)
         }
         callbackThread.start()
         assertTrue(callbackPaused.await(1, TimeUnit.SECONDS))
@@ -168,7 +169,7 @@ class VpnNetworkMonitorTest {
     @Test
     fun `stop invalidates an observation already blocked in the source`() {
         val scheduler = RecordingScheduler()
-        var registeredCallback: (() -> Unit)? = null
+        var registeredCallback: ((Network?) -> Unit)? = null
         val sourceStarted = CountDownLatch(1)
         val releaseSource = CountDownLatch(1)
         val stopStarted = CountDownLatch(1)
@@ -188,8 +189,8 @@ class VpnNetworkMonitorTest {
             },
         )
 
-        monitor.start(emitted::add)
-        registeredCallback?.invoke()
+        monitor.start(onObservation = emitted::add)
+        registeredCallback?.invoke(null)
         val observationThread = Thread { scheduler.runPending() }
         observationThread.start()
         assertTrue(sourceStarted.await(1, TimeUnit.SECONDS))

@@ -255,7 +255,7 @@ fun AdvancedSettingsScreen(
                 AdvancedDomainRuleWideCard(
                     title = tr(language, "Всегда выключать", "Always off"),
                     count = bypassCount,
-                    detail = tr(language, "всегда без ВПН", "always without VPN"),
+                    detail = tr(language, "всегда без VPN", "always without VPN"),
                     language = language,
                     backdrop = surfaceBackdrop,
                     liveGlassEnabled = liveGlassEnabled,

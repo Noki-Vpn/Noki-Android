@@ -130,7 +130,7 @@ internal object AppLogStore {
         return current
     }
 
-    private const val RETENTION_DAYS = 14L
+    internal const val RETENTION_DAYS = 14L
     private const val MAX_ENTRIES = 500
     private const val MAX_CHARS = 2_000_000
     private const val EXPORT_HEADER = "Noki diagnostic log\n"

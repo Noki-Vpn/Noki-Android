@@ -37,11 +37,13 @@ internal class BackendJsonApi(
         token: String? = null,
         currentDeviceId: String? = null,
         currentDeviceKey: String? = null,
+        headers: Map<String, String> = emptyMap(),
     ): JSONObject = withContext(Dispatchers.IO) {
         val request = Request.Builder()
             .url(apiUrl(path))
             .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
             .currentDeviceHeaders(currentDeviceId, currentDeviceKey)
+        headers.forEach { (name, value) -> request.header(name, value) }
         token?.takeIf { it.isNotBlank() }?.let { request.header("Authorization", "Bearer $it") }
         execute(request.build())
     }

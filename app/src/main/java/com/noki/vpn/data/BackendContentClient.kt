@@ -12,6 +12,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.ResponseBody
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.ByteArrayOutputStream
@@ -23,6 +24,7 @@ import java.util.Locale
 import kotlin.coroutines.CoroutineContext
 
 internal data class GeodataMetadata(val version: String, val size: Int)
+data class AppLogAttachment(val filename: String, val content: String)
 
 internal class BackendContentClient(
     private val jsonApi: BackendJsonApi,
@@ -37,6 +39,7 @@ internal class BackendContentClient(
         deviceName: String,
         logsText: String,
         incident: VpnIncidentReport? = null,
+        attachments: List<AppLogAttachment> = emptyList(),
     ) {
         val payload = JSONObject()
             .put("device_id", deviceId)
@@ -45,6 +48,13 @@ internal class BackendContentClient(
             .put("platform", "android")
             .put("content", logsText)
             .apply {
+                if (attachments.isNotEmpty()) {
+                    put("attachments", JSONArray().apply {
+                        attachments.forEach { attachment ->
+                            put(JSONObject().put("filename", attachment.filename).put("content", attachment.content))
+                        }
+                    })
+                }
                 incident?.let {
                     put("incident_id", it.id)
                     put("incident_reason", it.reason)
@@ -391,7 +401,7 @@ internal class BackendContentClient(
     }
 }
 
-private fun sha256Hex(file: File): String {
+internal fun sha256Hex(file: File): String {
     val digest = MessageDigest.getInstance("SHA-256")
     val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
     file.inputStream().use { input ->

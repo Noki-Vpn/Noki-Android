@@ -94,8 +94,30 @@ class AndroidUpdatePersistenceTest {
         assertNull(Shadows.shadowOf(app).nextStartedActivity)
         val work = WorkInfo(java.util.UUID.randomUUID(), WorkInfo.State.SUCCEEDED, emptySet(),
             outputData = androidx.work.workDataOf("version_code" to update().versionCode, "filename" to file.name))
-        assertEquals(file, coordinator(api).readyFile(work))
+        assertEquals(file, coordinator(api).readyFile(work, update()))
         assertTrue(file.delete())
+    }
+
+    @Test fun anOlderCachedDownloadCannotSatisfyTheCurrentMandatoryUpdate() {
+        val directory = File(app.cacheDir, "android_updates").apply { mkdirs() }
+        val downloaded = update()
+        val file = File(directory, AndroidUpdateCachePolicy.fileName(downloaded)).apply { writeText("old APK") }
+        try {
+            val work = WorkInfo(java.util.UUID.randomUUID(), WorkInfo.State.SUCCEEDED, emptySet(),
+                outputData = androidx.work.workDataOf(
+                    "version_code" to downloaded.versionCode,
+                    "filename" to file.name,
+                    "sha256" to "a".repeat(64),
+                ))
+            val coordinator = coordinator(BackendApiClient())
+            assertEquals(file, coordinator.readyFile(work, downloaded.copy(apkSha256 = "a".repeat(64))))
+            assertNull(coordinator.readyFile(work,
+                downloaded.copy(versionCode = downloaded.versionCode + 1, versionName = "9999.1", isForced = true)))
+            assertNull(coordinator.readyFile(work, downloaded.copy(architecture = "universal")))
+            assertNull(coordinator.readyFile(work, downloaded.copy(apkSha256 = "b".repeat(64))))
+        } finally {
+            file.delete()
+        }
     }
 
     @Test fun packageReplacementDeletesInstalledApksAndPartsButKeepsANewerDownload() {

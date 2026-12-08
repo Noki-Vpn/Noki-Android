@@ -61,6 +61,70 @@ class RuWireGuardContractTest {
         }
     }
 
+    @Test fun rejectedCachedKeyIsRegisteredOnceAndReusedAfterDisconnect() = runBlocking {
+        withCachedEntry { context, repository, settings, exit, entry ->
+            val cached = checkNotNull(repository.ruEntryForStop())
+            val publicKey = cached.getString("public_key")
+            val keyId = cached.getString("public_key_id")
+            val staleId = "77777777-7777-4777-8777-777777777777"
+            val device = settings.backendDeviceId
+            repository.stageRuEntryReleaseAfterStop(cached)
+            repository.saveRuWireGuardKeyId("account", device, publicKey, staleId)
+            assertEquals(null, repository.readRuWireGuardKeyId("other", device, publicKey))
+            assertEquals(null, repository.readRuWireGuardKeyId("account", "other", publicKey))
+            assertEquals(null, repository.readRuWireGuardKeyId("account", device, "other"))
+
+            var registrations = 0
+            var challenges = 0
+            val enrolledKeys = mutableListOf<String>()
+            val client = OkHttpClient.Builder().addInterceptor { chain ->
+                val request = chain.request()
+                var status = 200
+                val response = when (request.url.encodedPath) {
+                    "/v1/vpn/ru-relays" -> JSONObject().put("route_version", 1).put("entry_node_id", JSONObject.NULL)
+                        .put("exit_node_id", JSONObject.NULL)
+                        .put("relays", org.json.JSONArray().put(JSONObject().put("id", entry).put("name", "Entry")
+                            .put("country_code", "RU").put("available", true).put("pair_ready", true)))
+                        .put("foreign_nodes", org.json.JSONArray().put(JSONObject().put("id", exit)
+                            .put("name", "Exit").put("country_code", "NL")))
+                    "/v1/devices/challenge" -> {
+                        challenges++
+                        JSONObject().put("device_id", device).put("nonce", "nonce-1234567890123456")
+                    }
+                    "/v1/vpn/wireguard-keys" -> {
+                        registrations++
+                        JSONObject().put("id", keyId).put("public_key", publicKey)
+                    }
+                    "/v1/vpn/ru-entry" -> {
+                        assertEquals("1", request.header("X-Noki-Wait-For-Peer"))
+                        val payload = JSONObject(Buffer().also { request.body!!.writeTo(it) }.readUtf8())
+                        val usedKey = payload.getString("public_key_id")
+                        enrolledKeys += usedKey
+                        if (usedKey == staleId) {
+                            status = 403
+                            JSONObject().put("detail", "ru_entry_key_unavailable")
+                        } else JSONObject(cached.toString()).put("lease_generation", enrolledKeys.size)
+                    }
+                    else -> error("unexpected route")
+                }
+                Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(status).message("OK")
+                    .body(response.toString().toResponseBody("application/json".toMediaType())).build()
+            }.build()
+            repeat(2) {
+                val prepared = com.noki.vpn.vpn.RuWireGuardConnectionCoordinator(context, SettingsRepository(context),
+                    BackendApiClient(client, "https://api.example", challengeSigner = { "signature" }),
+                    challengeSigner = { "signature" }).prepare(settings)
+                prepared.privateKey.fill(0)
+                assertTrue(prepared.enrolled)
+                repository.stageRuEntryReleaseAfterStop(repository.ruEntryForStop())
+            }
+            assertEquals(listOf(staleId, keyId, keyId), enrolledKeys)
+            assertEquals(1, registrations)
+            assertEquals(4, challenges)
+            assertEquals(keyId, repository.readRuWireGuardKeyId("account", device, publicKey))
+        }
+    }
+
     @Test fun stoppedEntryClearsCacheKeepsTheKeyAndLateCompletionPreservesNewerAndOtherRelayReleases() = runBlocking {
         withCachedEntry { context, repository, settings, exit, _ ->
             val pair = WireGuardKeyStore.android(context).getOrCreate()
@@ -155,6 +219,7 @@ class RuWireGuardContractTest {
     @Test fun freshAutoCanReplaceAPersistedIngressAndOnly503TriesTheRemainingPair() = runBlocking {
         for (entryStatus in listOf(200, 503, 403, 429)) withCachedEntry { context, repository, settings, exit, entry ->
             val fresh = "44444444-4444-4444-8444-444444444444"
+            val otherExit = "66666666-6666-4666-8666-666666666666"
             val requests = mutableListOf<okhttp3.Request>()
             val attempts = mutableListOf<String>()
             val publicKey = WireGuardKeyStore.android(context).getOrCreate().let { pair ->
@@ -170,7 +235,7 @@ class RuWireGuardContractTest {
                         .put("foreign_nodes", org.json.JSONArray()
                             .put(JSONObject().put("id", exit).put("name", "NL").put("country_code", "NL")
                                 .put("probe_host", "exit-nl.example").put("probe_port", 443))
-                            .put(JSONObject().put("id", "66666666-6666-4666-8666-666666666666").put("name", "LV")
+                            .put(JSONObject().put("id", otherExit).put("name", "LV")
                                 .put("country_code", "LV").put("probe_host", "exit-lv.example").put("probe_port", 443)))
                         .put("relays", org.json.JSONArray().put(JSONObject().put("id", fresh).put("name", "Fresh").put("country_code", "RU")
                             .put("available", true).put("pair_ready", true).put("probe_host", "fresh.example").put("probe_port", 25001))
@@ -180,8 +245,9 @@ class RuWireGuardContractTest {
                     "/v1/devices/challenge" -> JSONObject().put("device_id", settings.backendDeviceId).put("nonce", "nonce-1234567890123456")
                     "/v1/vpn/wireguard-keys" -> JSONObject().put("id", "55555555-5555-4555-8555-555555555555").put("public_key", publicKey)
                     "/v1/vpn/ru-entry" -> {
-                        attempts += JSONObject(Buffer().also { request.body!!.writeTo(it) }.readUtf8()).getString("relay_node_id")
-                        JSONObject(cached.toString()).put("relay_node_id", fresh)
+                        val relay = JSONObject(Buffer().also { request.body!!.writeTo(it) }.readUtf8()).getString("relay_node_id")
+                        attempts += relay
+                        JSONObject(cached.toString()).put("relay_node_id", relay)
                     }
                     else -> error("unexpected route")
                 }
@@ -191,8 +257,9 @@ class RuWireGuardContractTest {
             }.build()
             val measuredHosts = java.util.concurrent.CopyOnWriteArrayList<String>()
             val sampler = ClientLatencySampler(tcpConnect = { host, _, _ -> measuredHosts += host; if (host == "fresh.example") 20 else 150 }, tcpAttempts = 1)
-            val result = runCatching { com.noki.vpn.vpn.RuWireGuardConnectionCoordinator(context, repository,
-                BackendApiClient(client, "https://api.example", challengeSigner = { "signature" }), sampler, { "signature" }, { 0.0 }).prepare(settings) }
+            val coordinator = com.noki.vpn.vpn.RuWireGuardConnectionCoordinator(context, repository,
+                BackendApiClient(client, "https://api.example", challengeSigner = { "signature" }), sampler, { "signature" }, { 0.0 })
+            val result = runCatching { coordinator.prepare(settings) }
             assertEquals(listOf(fresh), attempts)
             assertEquals(setOf("fresh.example", "old.example"), measuredHosts.toSet())
             assertEquals(listOf(null), requests.filter { it.url.encodedPath == "/v1/vpn/ru-relays" }
@@ -200,10 +267,20 @@ class RuWireGuardContractTest {
             if (entryStatus in listOf(200, 503)) {
                 val prepared = result.getOrThrow()
                 assertEquals(if (entryStatus == 200) fresh else entry, prepared.credential.relayNodeId)
-                assertEquals(exit, prepared.exitNode.id)
+                assertEquals(listOf(exit, otherExit), prepared.exitNodes.map { it.id })
                 assertEquals(entryStatus == 200, prepared.enrolled)
                 prepared.privateKey.fill(0)
             } else assertEquals(entryStatus, (result.exceptionOrNull() as BackendException).statusCode)
+            if (entryStatus == 200) {
+                val manual = settings.copy(userProfile = settings.userProfile.copy(
+                    serverSelectionMode = ServerSelectionMode.SERVER, selectedNodeId = exit,
+                ))
+                val retried = coordinator.prepare(manual, excludedRelays = setOf(fresh))
+                retried.privateKey.fill(0)
+                assertEquals(listOf(fresh, entry), attempts)
+                assertEquals(entry, retried.credential.relayNodeId)
+                assertEquals(listOf(exit), retried.exitNodes.map { it.id })
+            }
         }
     }
 

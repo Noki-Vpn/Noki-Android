@@ -627,7 +627,8 @@ internal object BackendYoutubeAccessJsonParser {
         }
         return BackendYoutubeAccess("wireguard", status, grantId, generation, expires, revokeToken,
             if (ready) canonicalRuUuid(json.getString("public_key_id")) else null,
-            if (ready) RuWireGuardSessionJsonParser.parseConfig(json.getJSONObject("wireguard")) else null)
+            if (ready) RuWireGuardSessionJsonParser.parseConfig(json.getJSONObject("wireguard")) else null,
+            json.optBackendString("node_id")?.let(::canonicalRuUuid))
     }
 }
 

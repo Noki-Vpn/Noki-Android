@@ -83,6 +83,11 @@ object VpnConfigFactory {
                 .put("allowed_ips", JSONArray(config.allowedIps)).put("persistent_keepalive_interval", keepalive)))
     }
 
+    internal fun youtubeEndpointConfig(connection: YoutubeConnectionConfig): String = youtubeEndpoint(connection).toString()
+
+    private fun youtubeEndpoint(connection: YoutubeConnectionConfig): JSONObject =
+        wireGuardEndpoint(connection.wireguard, connection.privateKey, YOUTUBE_TAG, keepalive = 0)
+
     fun buildProbe(profile: VlessProfile): String = JSONObject()
         .put("log", JSONObject().put("level", "warn"))
         .put("dns", JSONObject().put("servers", JSONArray().put(bootstrapServer())).put("final", BOOTSTRAP_TAG))
@@ -121,32 +126,35 @@ object VpnConfigFactory {
             .put(JSONObject().put("type", "logical").put("mode", "or").put("rules", dohDestinations))
             .put(JSONObject().put("port", JSONArray().put(443)))
             .put(JSONObject().put("network", JSONArray().put("tcp").put("udp")))).put("action", "reject"))
-        russian?.let { rules.put(route(JSONObject(it.toString()), "direct")) }
-        rules.put(route(JSONObject().put("ip_cidr", JSONArray(geodata.russianCidrs)), "direct"))
         rules
             .put(JSONObject().put("port", JSONArray().put(853)).put("network", JSONArray().put("tcp").put("udp"))
                 .put("action", "reject"))
-            .put(route(JSONObject().put("ip_cidr", JSONArray(privateCidrs)), "direct"))
+        russian?.let { rules.put(route(JSONObject(it.toString()), "direct")) }
+        rules.put(route(JSONObject().put("ip_cidr", JSONArray(privateCidrs)), "direct"))
         val dnsRules = JSONArray()
         russian?.let { dnsRules.put(JSONObject(it.toString()).put("server", BOOTSTRAP_TAG)) }
         if (normalized.youtubeNoAdsEnabled) {
             val youtube = domainMatch(listOf(YOUTUBE_RULE), resolved)
                 ?: throw IllegalArgumentException("geosite_youtube_empty")
-            val udp = networkDomainMatch(youtube, "udp")
-            rules.put(if (youtubeConnection == null) udp.put("action", "reject") else route(udp, YOUTUBE_TAG))
-            val tcp = networkDomainMatch(youtube, "tcp")
-            rules.put(if (youtubeConnection == null) tcp.put("action", "reject") else route(tcp, YOUTUBE_TAG))
+            rules.put(route(networkDomainMatch(youtube, "udp"), YOUTUBE_TAG).put("udp_timeout", "120s"))
+            rules.put(route(networkDomainMatch(youtube, "tcp"), YOUTUBE_TAG))
             dnsRules.put(JSONObject(youtube.toString()).put("server", DNS_TAG))
-            youtubeConnection?.let { endpoints.put(wireGuardEndpoint(it.wireguard, it.privateKey, YOUTUBE_TAG, keepalive = 0)) }
+            youtubeConnection?.let { endpoints.put(youtubeEndpoint(it)) }
         }
-        // DNS follows the same exclusions as data; a failed underlay lookup never falls back to node DNS.
-        // YouTube's explicit DNS rule stays ahead of overlapping user exclusions.
-        for (match in listOfNotNull(JSONObject().put("domain_suffix", JSONArray().put("googleapis.cn")),
-            domainMatch(normalized.bypassDomains.filterNot { it == DomainRulePolicy.RUSSIAN_RESOURCES_RULE }, resolved))) {
+        val bootstrapDomains = JSONObject().put("domain_suffix", JSONArray().put("googleapis.cn"))
+        rules.put(route(JSONObject(bootstrapDomains.toString()), "direct"))
+        dnsRules.put(bootstrapDomains.put("server", BOOTSTRAP_TAG))
+
+        // An explicit VPN rule wins over a broader custom bypass in both rule sets.
+        domainMatch(normalized.alwaysOnDomains, resolved)?.let { match ->
+            rules.put(route(JSONObject(match.toString()), "proxy"))
+            dnsRules.put(match.put("server", DNS_TAG))
+        }
+        // A failed underlay lookup never falls back to node DNS.
+        domainMatch(normalized.bypassDomains.filterNot { it == DomainRulePolicy.RUSSIAN_RESOURCES_RULE }, resolved)?.let { match ->
             rules.put(route(JSONObject(match.toString()), "direct"))
-            dnsRules.put(JSONObject(match.toString()).put("server", BOOTSTRAP_TAG))
+            dnsRules.put(match.put("server", BOOTSTRAP_TAG))
         }
-        domainMatch(normalized.alwaysOnDomains, resolved)?.let { rules.put(route(it, "proxy")) }
         // The wire list supplies an explicit primary. Native DNS has no synthesized failover.
         val dns = JSONArray().put(JSONObject().put("type", "tcp").put("tag", DNS_TAG)
             .put("server", dnsServers.first()).put("server_port", 53).put("detour", "proxy")

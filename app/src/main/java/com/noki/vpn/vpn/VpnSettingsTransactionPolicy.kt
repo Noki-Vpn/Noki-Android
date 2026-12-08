@@ -50,6 +50,8 @@ object VpnSettingsTransactionPolicy {
             get() = result == Result.Accepted && !desiredSelectionChanged
         val requiresFreshPrepare: Boolean
             get() = desiredSelectionChanged && (result == Result.Accepted || result == Result.RolledBack)
+        val requiresDomainReapply: Boolean
+            get() = acceptedForActivation && !sameRuntimeDomains(runtime, persisted)
     }
 
     fun commitRuntimeCandidate(
@@ -67,7 +69,7 @@ object VpnSettingsTransactionPolicy {
             persisted = merged,
             runtime = when {
                 stale -> candidate
-                result == Result.Accepted -> merged
+                result == Result.Accepted -> withRuntimeDomains(merged, candidate)
                 else -> previousRuntime
             },
             result = result,

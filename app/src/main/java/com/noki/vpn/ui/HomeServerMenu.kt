@@ -60,6 +60,7 @@ import com.noki.vpn.data.AppLanguage
 import com.noki.vpn.data.ServerLocation
 import com.noki.vpn.data.RuForeignNode
 import com.noki.vpn.data.VpnServer
+import com.noki.vpn.data.ruCountryDisplayName
 import com.noki.vpn.data.usesRuForeignNodeCatalog
 import com.styropyr0.prismal.sources.PrismalGlassLayer
 import java.util.Locale
@@ -81,7 +82,7 @@ internal fun serverMenuLocations(
     language: AppLanguage = AppLanguage.EN,
 ): List<HomeServerMenuEntry> {
     if (usesRuForeignNodeCatalog(ruRelayEnabled, foreignNodes)) return foreignNodes.groupBy { it.countryCode }.toSortedMap().map { (code, nodes) ->
-        HomeServerMenuEntry(code, null, code, Locale("", code).getDisplayCountry(Locale(language.tag)),
+        HomeServerMenuEntry(code, null, code, nodes.ruCountryDisplayName(code, language, locations),
             nodes.sortedWith(compareBy({ it.name }, { it.id })),
             latencyMs = nodes.mapNotNull { it.latencyMs }.minOrNull())
     }

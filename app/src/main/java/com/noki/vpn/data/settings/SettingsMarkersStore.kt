@@ -32,6 +32,12 @@ internal class SettingsMarkersStore(
         }
     }
 
+    fun vpnRunRequested(): Boolean = preferences.getBoolean(KEY_VPN_RUN_REQUESTED, true)
+
+    fun setVpnRunRequested(requested: Boolean) {
+        preferences.edit().putBoolean(KEY_VPN_RUN_REQUESTED, requested).commit()
+    }
+
     fun shouldUploadAppLogsAutomatically(): Boolean {
         val last = preferences.getString(KEY_LAST_AUTO_APP_LOG_UPLOAD_AT, null)
             ?.let { runCatching { Instant.parse(it) }.getOrNull() }
@@ -121,6 +127,7 @@ internal class SettingsMarkersStore(
         val SEEN_APP_NOTIFICATION_IDS_LOCK = Any()
         const val KEY_VPN_RUNTIME_STATE = "vpn_runtime_state"
         const val KEY_VPN_RUNTIME_CONNECTED_AT = "vpn_runtime_connected_at"
+        const val KEY_VPN_RUN_REQUESTED = "vpn_run_requested"
         const val KEY_LAST_AUTO_APP_LOG_UPLOAD_AT = "last_auto_app_log_upload_at"
         const val KEY_SEEN_APP_NOTIFICATION_IDS = "seen_app_notification_ids"
         const val KEY_FREE_TRIAL_NOTIFICATION_USERS = "free_trial_notification_users"

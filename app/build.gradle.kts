@@ -45,16 +45,15 @@ val googleWebClientId = providers.gradleProperty("noki.googleWebClientId")
     .get()
 val libboxAarFile = layout.projectDirectory.file("libs/libbox.aar")
 val libboxSourceFile = layout.projectDirectory.file("libs/libbox.SOURCE.zip")
-val libboxSourceSha256 = "8370DFB5769BBBDD515738CF4FA195A51C47F226340D3DABEFCCD44DEEC3F8C9"
+val libboxSourceSha256 = "843F687909DCE50AF88FB07A617ACA1BFECE99F38654FAA27343E494CEF32BB3"
 val geodataFile = layout.projectDirectory.file("src/main/assets/geodata.zip")
-val geodataSha256 = "CC1BE34E2AC3605A6265E9E58437591473FA5E2833528CF4DCA139CDB418F9A1"
+val geodataSha256 = "1BED175676FE335D67B579BAD52DCE0E2C2F618F3C1AE86515D407FFAEEC43F5"
 val geositeLicenseFile = layout.projectDirectory.file("src/main/assets/licenses/geosite/LICENSE")
-val geoipLicenseFile = layout.projectDirectory.file("src/main/assets/licenses/geoip/LICENSE")
 val prismalAarFile = layout.projectDirectory.file("libs/prismal-1.0.3.aar")
 val prismalAarSha256 = "40D5EAFC3B68554E0D5E159EA02ECDA8CA86EB32A43DC1B3BAE5C65344C08C2A"
 val supportedAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
-val expectedReleaseVersionCode = 333
-val expectedReleaseVersionName = "2.4.0"
+val expectedReleaseVersionCode = 340
+val expectedReleaseVersionName = "2.4.7"
 
 fun String.toBuildConfigString(): String =
     "\"${replace("\\", "\\\\").replace("\"", "\\\"")}\""
@@ -245,12 +244,12 @@ tasks.register("verifyPrismalAar") {
 }
 
 tasks.register("verifyGeositeSource") {
-    inputs.files(geodataFile, geositeLicenseFile, geoipLicenseFile)
+    inputs.files(geodataFile, geositeLicenseFile)
     doLast {
         require(geodataFile.asFile.isFile && sha256Hex(geodataFile.asFile).equals(geodataSha256, ignoreCase = true)) {
             "Geodata bundle checksum mismatch"
         }
-        require(geositeLicenseFile.asFile.isFile && geoipLicenseFile.asFile.isFile) { "Geodata license notice is missing" }
+        require(geositeLicenseFile.asFile.isFile) { "Geosite license notice is missing" }
     }
 }
 

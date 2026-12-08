@@ -313,13 +313,13 @@ internal fun AppUiRuntime.refreshClientLatenciesAsync(
     val target = clientLatencyRequestTarget(locations, ruRelayEnabled, foreignNodes)
     if (target.isEmpty()) return
     val activeJob = clientLatencyRefreshJob
+    val sameNetwork = clientLatencyNetworkSignature == networkSignature
+    if (activeJob != null && clientLatencyRefreshTarget == target && sameNetwork && !refreshCached) return
+    if (!sameNetwork && clientLatencyByTarget.isNotEmpty()) {
+        clientLatencyByTarget = emptyMap()
+        uiState = BackendSyncCoordinator.withCachedClientLatencies(uiState, emptyMap())
+    }
     if (activeJob != null) {
-        val sameNetwork = clientLatencyRefreshNetworkSignature == networkSignature
-        if (clientLatencyRefreshTarget == target && sameNetwork && !refreshCached) return
-        if (!sameNetwork || clientLatencyRefreshTarget != target || refreshCached) {
-            clientLatencyByTarget = emptyMap()
-            uiState = BackendSyncCoordinator.withCachedClientLatencies(uiState, emptyMap())
-        }
         clientLatencyRefreshJob = null
         clientLatencyRefreshTarget = null
         activeJob.cancel()
@@ -339,9 +339,9 @@ internal fun AppUiRuntime.refreshClientLatenciesAsync(
             ) {
                 return@launch
             }
-            clientLatencyByTarget = measured
-            uiState = BackendSyncCoordinator.withCachedClientLatencies(uiState, measured)
-            // Keep presentation samples fresh and owned by this physical network.
+            clientLatencyByTarget = clientLatencyByTarget.filterKeys { it in target } + measured
+            uiState = BackendSyncCoordinator.withCachedClientLatencies(uiState, clientLatencyByTarget)
+            // Coalesce automatic refreshes and watch for changes to the samples' network.
             val expiresAt = SystemClock.elapsedRealtime() + 30_000L
             while (SystemClock.elapsedRealtime() < expiresAt &&
                 clientLatencySampler.networkSignature() == networkSignature
@@ -364,18 +364,17 @@ internal fun AppUiRuntime.refreshClientLatenciesAsync(
             }
         } finally {
             if (clientLatencyRefreshJob === ownerJob) {
-                if (authSessionCoordinator.isCurrent(attempt)) {
+                if (authSessionCoordinator.isCurrent(attempt) && clientLatencySampler.networkSignature() != networkSignature) {
                     clientLatencyByTarget = emptyMap()
                     uiState = BackendSyncCoordinator.withCachedClientLatencies(uiState, emptyMap())
                 }
                 clientLatencyRefreshJob = null
                 clientLatencyRefreshTarget = null
-                clientLatencyRefreshNetworkSignature = null
             }
         }
     }
     clientLatencyRefreshTarget = target
-    clientLatencyRefreshNetworkSignature = networkSignature
+    clientLatencyNetworkSignature = networkSignature
     clientLatencyRefreshJob = job
     job.start()
 }

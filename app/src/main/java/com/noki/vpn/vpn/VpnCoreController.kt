@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.DnsResolver
 import android.net.InetAddresses
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Build
@@ -12,6 +13,7 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.system.OsConstants
 import com.noki.vpn.data.SettingsRepository
+import com.noki.vpn.data.CoreLogStore
 import io.nekohasekai.libbox.*
 import kotlinx.coroutines.Dispatchers
 import java.io.File
@@ -22,6 +24,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.EmptyCoroutineContext
 
 internal class VpnCoreController(
@@ -33,11 +36,21 @@ internal class VpnCoreController(
     private val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     @Volatile private var server: CommandServer? = null
     private var ruDiagnosticLog: RuNativeDiagnosticLog? = null
+    private val diagnosticRepository = SettingsRepository(context)
+    private var coreLogCapture: CoreLogStore.Capture? = null
+    private var youtubeEndpointDigest: ByteArray? = null
     @Volatile private var tunFd = -1
     @Volatile private var allowedUids: Set<Int>? = null
     @Volatile private var disallowedUids: Set<Int> = emptySet()
-    @Volatile private var interfaceListener: InterfaceUpdateListener? = null
-    @Volatile private var defaultInterface: Pair<String, Int>? = null
+    @Volatile private var networkBinding: NetworkBinding? = null
+
+    private data class NetworkBinding(
+        val snapshot: UnderlyingNetworkSnapshot,
+        val network: Network,
+        val links: LinkProperties,
+        val capabilities: NetworkCapabilities,
+        val systemInterface: JavaNetworkInterface,
+    )
 
     @Synchronized
     override fun start(config: String, tunFd: Int, routingRules: AppVpnRoutingRules.Ready?): Boolean = try {
@@ -56,13 +69,27 @@ internal class VpnCoreController(
             if (guardedRules.allowedPackages.isNotEmpty()) options.includePackage = strings(guardedRules.allowedPackages.toList())
             if (guardedRules.disallowedPackages.isNotEmpty()) options.excludePackage = strings(guardedRules.disallowedPackages.toList())
         }
-        val logging = SettingsRepository(context).load().advancedSettings
-        val diagnostics = if (logging.ruRelayEnabled && (logging.connectionLogsEnabled || logging.errorLogsEnabled)) {
+        val diagnostics = if (tunFd >= 0 && diagnosticRepository.load().advancedSettings.ruRelayEnabled) {
             RuNativeDiagnosticLog("${System.currentTimeMillis()}_${diagnosticSequence.incrementAndGet()}")
         } else null
         ruDiagnosticLog = diagnostics
-        val core = Libbox.newCommandServer(commandHandler(diagnostics), platform)
+        val captureRef = AtomicReference<CoreLogStore.Capture?>()
+        val core = Libbox.newCommandServer(commandHandler { message ->
+            val capture = captureRef.get()
+            val logs = diagnosticRepository.coreLogs
+            if (message.startsWith(CoreLogStore.PREFIX)) logs.append(capture, message)
+            else if (diagnostics != null) logs.withConsent(capture) { diagnostics.append(message) }
+        }, platform)
         server = core
+        val capture = if (tunFd < 0) null else diagnosticRepository.attachCoreLogs(
+            onLevelChanged = { level ->
+                runCatching { core.setAndroidLogLevel(level) }
+                    .onFailure { SafeLog.w(TAG, "Failed to apply core logging level", it) }
+            },
+            onConsentChanged = { diagnostics?.clear() },
+        )
+        captureRef.set(capture)
+        coreLogCapture = capture
         core.startOrReloadService(config, options)
         true
     } catch (error: Throwable) {
@@ -79,20 +106,24 @@ internal class VpnCoreController(
 
     @Synchronized
     override fun stop() {
+        youtubeEndpointDigest = null
         val core = server
         val diagnostics = ruDiagnosticLog
+        val capture = coreLogCapture
         server = null
         ruDiagnosticLog = null
+        coreLogCapture = null
         if (core != null) runCatching {
             try { core.cancelMeasureDelay() } finally {
                 try { core.closeService() } finally { core.close() }
             }
         }.onFailure { SafeLog.e(TAG, "Failed to stop VPN core", it) }
-        flushRuDiagnostics(diagnostics, close = true)
+        flushRuDiagnostics(diagnostics, capture, close = true)
+        if (capture != null) diagnosticRepository.coreLogs.detach(capture)
         tunFd = -1
         allowedUids = null
         disallowedUids = emptySet()
-        defaultInterface = null
+        networkBinding = null
     }
 
     override fun cancelMeasureDelay() {
@@ -107,12 +138,18 @@ internal class VpnCoreController(
         return measureProbe { checkNotNull(core) { "vpn_core_not_running" }.measureDelay("proxy", targetUrl, timeoutMillis) }
     }
 
-    override fun prepareReadinessCandidates(targetUrls: List<String>, timeoutMillis: Long, watchdog: Boolean): VpnReadinessProbe {
+    override fun prepareReadinessCandidates(targetUrls: List<String>, timeoutMillis: Long, watchdog: Boolean): VpnReadinessProbe =
+        prepareCandidates("proxy", targetUrls, timeoutMillis, watchdog)
+
+    override fun prepareYoutubeProbe(): VpnReadinessProbe =
+        prepareCandidates("youtube-ru", listOf("https://www.youtube.com/robots.txt"), 2_500, watchdog = true)
+
+    private fun prepareCandidates(outbound: String, targetUrls: List<String>, timeoutMillis: Long, watchdog: Boolean): VpnReadinessProbe {
         val core = server
         return try {
             checkNotNull(core) { "vpn_core_not_running" }
-            val measurement = if (watchdog) core.prepareWatchdogCandidates("proxy", strings(targetUrls), timeoutMillis)
-                else core.prepareReadinessCandidates("proxy", strings(targetUrls), timeoutMillis)
+            val measurement = if (watchdog) core.prepareWatchdogCandidates(outbound, strings(targetUrls), timeoutMillis)
+                else core.prepareReadinessCandidates(outbound, strings(targetUrls), timeoutMillis)
             VpnReadinessProbe(
                 measure = { measureProbe { measurement.run() } },
                 cancel = measurement::cancel,
@@ -126,9 +163,10 @@ internal class VpnCoreController(
     @Synchronized
     override fun prepareEntryRoute(exitNodeId: String, generation: Long, enrollment: Boolean): VpnReadinessProbe = try {
         val diagnostics = ruDiagnosticLog
+        val capture = coreLogCapture
         val selection = checkNotNull(server) { "vpn_core_not_running" }.prepareEntryRoute(exitNodeId, generation, enrollment)
         VpnReadinessProbe(measure = {
-            try { measureProbe { selection.run() } } finally { flushRuDiagnostics(diagnostics) }
+            try { measureProbe { selection.run() } } finally { flushRuDiagnostics(diagnostics, capture) }
         }, cancel = selection::cancel)
     } catch (error: Throwable) {
         val result = measureProbe { throw error }
@@ -150,16 +188,44 @@ internal class VpnCoreController(
     }
 
     @Synchronized
-    override fun rebindNetwork(): Boolean = try {
-        checkNotNull(server).also { core ->
-            physicalNetwork()
-            core.wake()
-            // A changed Android interface resets sockets through the native monitor.
-            if (!updateInterface()) core.resetNetwork()
+    override fun rebindNetwork(underlay: UnderlyingNetworkSnapshot?): Boolean = try {
+        val core = checkNotNull(server)
+        val binding = readNetworkBinding(underlay, allowUnvalidated = underlay != null)
+        // Native interface publication and protected socket opens share this selection.
+        networkBinding = binding
+        core.rebindNetwork(binding.systemInterface.name, binding.systemInterface.index, binding.snapshot.vpnShouldBeMetered)
+        check(currentNetworkSnapshot(allowUnvalidated = underlay != null)?.signature == binding.snapshot.signature) {
+            "underlay_interface_changed"
         }
         true
     } catch (error: Throwable) {
         SafeLog.w(TAG, "Failed to reopen VPN sockets", error)
+        false
+    }
+
+    @Synchronized
+    override fun invalidateDns(): Boolean = try {
+        val core = checkNotNull(server)
+        val binding = readNetworkBinding(checkNotNull(networkBinding).snapshot, allowUnvalidated = true)
+        networkBinding = binding
+        core.invalidateDNS()
+        true
+    } catch (error: Throwable) {
+        SafeLog.w(TAG, "Failed to refresh VPN DNS", error)
+        false
+    }
+
+    @Synchronized
+    override fun updateYoutubeEndpoint(config: String): Boolean = try {
+        val core = checkNotNull(server)
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(config.encodeToByteArray())
+        if (!youtubeEndpointDigest.contentEquals(digest)) {
+            core.updateYoutubeEndpoint(config)
+            youtubeEndpointDigest = digest
+        }
+        true
+    } catch (error: Throwable) {
+        SafeLog.w(TAG, "Failed to update YouTube VPN endpoint", error)
         false
     }
 
@@ -170,24 +236,28 @@ internal class VpnCoreController(
     }
 
     private fun physicalNetwork(): Network =
-        checkNotNull(underlay.currentObservation().candidate?.network) { "underlay_unavailable" }
+        networkBinding?.network ?: checkNotNull(underlay.currentSnapshot()?.network) { "underlay_unavailable" }
 
-    private fun updateInterface(): Boolean {
-        val network = underlay.currentObservation().candidate?.network
-        val name = network?.let(connectivity::getLinkProperties)?.interfaceName
-        val index = name?.let { JavaNetworkInterface.getByName(it)?.index }
-        val metered = network?.let(connectivity::getNetworkCapabilities)
-            ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) != true
-        val listener = checkNotNull(interfaceListener) { "vpn_interface_monitor_unavailable" }
-        val next = name.orEmpty() to (index ?: -1)
-        val changed = defaultInterface != next
-        listener.updateDefaultInterface(next.first, next.second, metered, false)
-        defaultInterface = next
-        return changed
+    private fun currentNetworkSnapshot(allowUnvalidated: Boolean): UnderlyingNetworkSnapshot? =
+        if (allowUnvalidated) underlay.currentObservation().candidate else underlay.currentSnapshot()
+
+    private fun readNetworkBinding(expected: UnderlyingNetworkSnapshot?, allowUnvalidated: Boolean = false): NetworkBinding {
+        val snapshot = checkNotNull(currentNetworkSnapshot(allowUnvalidated)) { "underlay_unavailable" }
+        check(expected == null || snapshot.signature == expected.signature) { "underlay_interface_changed" }
+        val network = checkNotNull(snapshot.network) { "underlay_unavailable" }
+        val links = checkNotNull(connectivity.getLinkProperties(network)) { "underlay_link_unavailable" }
+        val capabilities = checkNotNull(connectivity.getNetworkCapabilities(network)) { "underlay_unavailable" }
+        check(AndroidUnderlyingNetworkSource.connectionSignature(network, snapshot.kind, links) == snapshot.signature) {
+            "underlay_interface_changed"
+        }
+        check(allowUnvalidated || capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+            "underlay_unavailable"
+        }
+        val systemInterface = checkNotNull(links.interfaceName?.let(JavaNetworkInterface::getByName)) { "underlay_interface_unavailable" }
+        return NetworkBinding(snapshot, network, links, capabilities, systemInterface)
     }
 
-    private fun bindSocket(fd: Int) {
-        val network = physicalNetwork()
+    private fun bindSocket(fd: Int, network: Network = physicalNetwork()) {
         check(protectSocket?.invoke(fd) != false) { "vpn_socket_protect_failed" }
         ParcelFileDescriptor.fromFd(fd).use { network.bindSocket(it.fileDescriptor) }
     }
@@ -197,10 +267,11 @@ internal class VpnCoreController(
         override fun usePlatformAutoDetectInterfaceControl() = true
         override fun autoDetectInterfaceControl(fd: Int) = bindSocket(fd)
         override fun bindInterfaceControl(fd: Int, interfaceName: String) {
-            check(connectivity.getLinkProperties(physicalNetwork())?.interfaceName == interfaceName) {
+            val binding = checkNotNull(networkBinding) { "underlay_unavailable" }
+            check(binding.systemInterface.name == interfaceName) {
                 "underlay_interface_changed"
             }
-            bindSocket(fd)
+            bindSocket(fd, binding.network)
         }
         // libbox duplicates this FD internally; AppVpnService retains the original.
         override fun openTun(options: TunOptions): Int = tunFd.also { check(it >= 0) { "vpn_tun_unavailable" } }
@@ -219,22 +290,23 @@ internal class VpnCoreController(
             return ConnectionOwner().apply { userId = uid }
         }
         override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
-            interfaceListener = listener
-            updateInterface()
+            val binding = runCatching { readNetworkBinding(expected = null) }.getOrNull()
+            networkBinding = binding
+            listener.updateDefaultInterface(binding?.systemInterface?.name.orEmpty(),
+                binding?.systemInterface?.index ?: -1, binding?.snapshot?.vpnShouldBeMetered != false, false)
         }
         override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
-            interfaceListener = null
+            networkBinding = null
         }
         override fun getInterfaces(): NetworkInterfaceIterator {
-            val network = underlay.currentObservation().candidate?.network
-            val links = network?.let(connectivity::getLinkProperties)
-            val caps = network?.let(connectivity::getNetworkCapabilities)
-            val systemInterface = links?.interfaceName?.let(JavaNetworkInterface::getByName)
-            val values = if (systemInterface == null || caps == null) emptyList() else listOf(
+            val binding = networkBinding
+            val values = if (binding == null) emptyList() else listOf(
                 io.nekohasekai.libbox.NetworkInterface().apply {
-                    name = systemInterface.name
-                    index = systemInterface.index
-                    mtu = systemInterface.mtu
+                    val caps = binding.capabilities
+                    val links = binding.links
+                    name = binding.systemInterface.name
+                    index = binding.systemInterface.index
+                    mtu = binding.systemInterface.mtu
                     addresses = strings(links.linkAddresses.map { it.toString() })
                     dnsServer = strings(links.dnsServers.mapNotNull { it.hostAddress })
                     gateway = strings(links.routes.filter { it.destination.prefixLength == 0 }
@@ -246,7 +318,7 @@ internal class VpnCoreController(
                         caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> Libbox.InterfaceTypeEthernet
                         else -> Libbox.InterfaceTypeOther
                     }
-                    metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                    metered = binding.snapshot.vpnShouldBeMetered
                 })
             val iterator = values.iterator()
             return object : NetworkInterfaceIterator {
@@ -304,29 +376,26 @@ internal class VpnCoreController(
         }
     }
 
-    private fun flushRuDiagnostics(diagnostics: RuNativeDiagnosticLog?, close: Boolean = false) {
-        val blocks = diagnostics?.drain(close).orEmpty()
-        if (blocks.isEmpty()) return
-        // Keep preference IO off the native packet callback and reconnect lifecycle lock.
-        Dispatchers.IO.dispatch(EmptyCoroutineContext) {
-            runCatching {
-                val repository = SettingsRepository(context)
-                val logging = repository.load().advancedSettings
-                if (!logging.connectionLogsEnabled && !logging.errorLogsEnabled) return@runCatching
-                for (details in blocks) repository.recordAppLog(
-                    category = "vpn_core", message = "ru_native_diagnostic", details = details,
-                )
-            }.onFailure { SafeLog.w(TAG, "Failed to store RU diagnostics", it) }
+    private fun flushRuDiagnostics(diagnostics: RuNativeDiagnosticLog?, capture: CoreLogStore.Capture?, close: Boolean = false) {
+        if (diagnostics == null) return
+        diagnosticRepository.coreLogs.withConsent(capture) { consentGeneration ->
+            val blocks = diagnostics.drain(close)
+            if (blocks.isEmpty()) return@withConsent
+            // Preference writes must not block the packet callback or the lifecycle lock.
+            Dispatchers.IO.dispatch(EmptyCoroutineContext) {
+                runCatching { diagnosticRepository.recordRuCoreDiagnostics(consentGeneration, blocks) }
+                    .onFailure { SafeLog.w(TAG, "Failed to store RU diagnostics", it) }
+            }
         }
     }
 
-    private fun commandHandler(diagnostics: RuNativeDiagnosticLog?) = object : CommandServerHandler {
+    private fun commandHandler(onLog: (String) -> Unit) = object : CommandServerHandler {
         override fun serviceStop() = onStopRequested()
         override fun serviceReload() = error("vpn_reload_owned_by_service")
         override fun getSystemProxyStatus() = SystemProxyStatus()
         override fun setSystemProxyEnabled(enabled: Boolean) = error("system_proxy_not_supported")
         override fun triggerNativeCrash() = error("native_crash_not_supported")
-        override fun writeDebugMessage(message: String) { diagnostics?.append(message) }
+        override fun writeDebugMessage(message: String) = onLog(message)
         override fun connectSSHAgent(): Int = error("native_ssh_not_supported")
     }
 
@@ -397,6 +466,11 @@ internal class RuNativeDiagnosticLog(private val attemptId: String) {
             if (closed) return
             if (events.size < 144) events += event else discarded++
         }
+    }
+
+    fun clear() = synchronized(lock) {
+        events.clear()
+        discarded = 0
     }
 
     fun drain(close: Boolean = false): List<String> = synchronized(lock) {

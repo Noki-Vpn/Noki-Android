@@ -18,7 +18,7 @@ class NokiQuickSettingsTileService : TileService() {
     private val runtimeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == AppVpnService.ACTION_STATE_CHANGED) {
-                updateTile(AppVpnService.liveRuntimeState().state)
+                updateRuntimeTile()
             }
         }
     }
@@ -30,7 +30,7 @@ class NokiQuickSettingsTileService : TileService() {
                 IntentFilter(AppVpnService.ACTION_STATE_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED)
             observingRuntime = true
         }
-        updateTile(AppVpnService.liveRuntimeState().state)
+        updateRuntimeTile()
     }
 
     override fun onStopListening() {
@@ -51,15 +51,20 @@ class NokiQuickSettingsTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
-        when (AppVpnService.liveRuntimeState().state) {
-            VpnConnectionState.CONNECTED,
-            VpnConnectionState.CONNECTING -> {
-                updateTile(AppVpnService.liveRuntimeState().state, "Отключение…")
-                startService(AppVpnService.stopIntent(this))
-            }
-            VpnConnectionState.DISCONNECTED,
-            VpnConnectionState.FAILED -> connectFromTile()
+        val runtime = AppVpnService.liveRuntimeState()
+        if (runtime.state == VpnConnectionState.CONNECTED || runtime.state == VpnConnectionState.CONNECTING ||
+            runtime.blockingTunnel
+        ) {
+            updateTile(runtime.state, "Отключение…", runtime.blockingTunnel)
+            startService(AppVpnService.stopIntent(this))
+        } else {
+            connectFromTile()
         }
+    }
+
+    private fun updateRuntimeTile() {
+        val runtime = AppVpnService.liveRuntimeState()
+        updateTile(runtime.state, blockingTunnel = runtime.blockingTunnel)
     }
 
     private fun connectFromTile() {
@@ -75,10 +80,11 @@ class NokiQuickSettingsTileService : TileService() {
     private fun updateTile(
         state: VpnConnectionState,
         subtitleOverride: String? = null,
+        blockingTunnel: Boolean = false,
     ) {
         val tile = qsTile ?: return
         tile.label = "Noki VPN"
-        tile.state = when (state) {
+        tile.state = if (blockingTunnel) Tile.STATE_ACTIVE else when (state) {
             VpnConnectionState.CONNECTED,
             VpnConnectionState.CONNECTING -> Tile.STATE_ACTIVE
             VpnConnectionState.DISCONNECTED,
@@ -88,7 +94,7 @@ class NokiQuickSettingsTileService : TileService() {
             tile.subtitle = subtitleOverride ?: when (state) {
                 VpnConnectionState.CONNECTED -> "Подключено"
                 VpnConnectionState.CONNECTING -> "Подключение"
-                VpnConnectionState.FAILED -> "Ошибка"
+                VpnConnectionState.FAILED -> if (blockingTunnel) "Трафик заблокирован" else "Ошибка"
                 VpnConnectionState.DISCONNECTED -> "Не подключено"
             }
         }

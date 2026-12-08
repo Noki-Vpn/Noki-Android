@@ -29,9 +29,10 @@ class VpnWatchdogControllerTest {
     }
 
     @Test
-    fun `wake preserves accumulated failures and recovery budget`() {
+    fun `wake starts fresh failure evidence and preserves recovery budget`() {
+        val scheduler = WatchdogScheduler()
         val controller = VpnWatchdogController(
-            WatchdogScheduler(), { 1_000L }, { _, _ -> CancelableTask {} }, { false },
+            scheduler, { 1_000L }, { _, _ -> CancelableTask {} }, { false },
         )
         repeat(ConnectedWatchdogPolicy.MAX_RECOVERIES_IN_WINDOW) { index ->
             val owner = watchdogOwner(30L + index)
@@ -39,13 +40,17 @@ class VpnWatchdogControllerTest {
             assertEquals(WatchdogAction.None, failedProbe(controller, owner))
             controller.onWake()
             val current = checkNotNull(controller.currentOwner())
+            assertEquals(WatchdogProbeOutcome.Unhealthy(WatchdogAction.None), controller.completeProbe(current, null))
+            scheduler.runPending()
             assertEquals(WatchdogProbeOutcome.Unhealthy(WatchdogAction.Refresh), controller.completeProbe(current, null))
         }
         controller.start(watchdogOwner(40L), DefaultStoredSettingsFactory.create(), initialVpnEvidence = true)
         assertEquals(WatchdogAction.None, failedProbe(controller, checkNotNull(controller.currentOwner())))
         controller.onWake()
-        assertEquals(WatchdogProbeOutcome.Unhealthy(WatchdogAction.ReleaseOutsideLockdown),
-            controller.completeProbe(checkNotNull(controller.currentOwner()), null))
+        val current = checkNotNull(controller.currentOwner())
+        assertEquals(WatchdogProbeOutcome.Unhealthy(WatchdogAction.None), controller.completeProbe(current, null))
+        scheduler.runPending()
+        assertEquals(WatchdogProbeOutcome.Unhealthy(WatchdogAction.ReleaseOutsideLockdown), controller.completeProbe(current, null))
     }
 
     @Test

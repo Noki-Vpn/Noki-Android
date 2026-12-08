@@ -11,6 +11,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import android.content.Context
 import android.net.ConnectivityManager
+import android.os.SystemClock
 import com.noki.vpn.vpn.AndroidUnderlyingNetworkSource
 
 internal fun clientLatencyTargetKey(location: ServerLocation): String? =
@@ -50,6 +51,7 @@ class ClientLatencySampler(
     private val boundIcmpPing: (String, String) -> Int? = { ip, name -> DeviceLatency.measureIcmpOnInterface(ip, name) },
 ) {
     private data class ProbeTarget(val key: String?, val host: String?, val port: Int?, val ip: String? = null)
+    private data class RecentSample(val atMillis: Long, val latencyMs: Int?)
     fun networkSignature(): String = context?.let { AndroidUnderlyingNetworkSource(it).currentSnapshot()?.signature } ?: "none"
 
     suspend fun measure(
@@ -64,8 +66,30 @@ class ClientLatencySampler(
     }
 
     suspend fun <T> measureNodes(nodes: List<T>, id: (T) -> String,
-        host: (T) -> String?, port: (T) -> Int?, ip: (T) -> String?): Map<String, Int> =
-        measureTargets(nodes.distinctBy(id).take(64).map { ProbeTarget(id(it), host(it), port(it), ip(it)) }, false)
+        host: (T) -> String?, port: (T) -> Int?, ip: (T) -> String?, preferRecent: Boolean = false): Map<String, Int> {
+        val targets = nodes.distinctBy(id).take(64).map { ProbeTarget(id(it), host(it), port(it), ip(it)) }
+        val network = networkSignature()
+        if (network == "none") return measureTargets(targets, allowIcmpFallback = false)
+        val recent = if (preferRecent) synchronized(recentNodeSamples) {
+            val now = SystemClock.elapsedRealtime()
+            targets.mapNotNull { target ->
+                recentNodeSamples[network to target]?.takeIf { now - it.atMillis < RECENT_NODE_SAMPLE_MILLIS }
+                    ?.let { target to it }
+            }.toMap()
+        } else emptyMap()
+        val pending = targets.filterNot { it in recent }
+        val measured = if (pending.isEmpty()) emptyMap() else measureTargets(pending, allowIcmpFallback = false)
+        if (networkSignature() != network) return emptyMap()
+        if (pending.isNotEmpty()) synchronized(recentNodeSamples) {
+            val now = SystemClock.elapsedRealtime()
+            recentNodeSamples.entries.removeAll { now - it.value.atMillis >= RECENT_NODE_SAMPLE_MILLIS }
+            pending.forEach { target ->
+                recentNodeSamples[network to target] = RecentSample(now, target.key?.let(measured::get))
+            }
+            while (recentNodeSamples.size > 128) recentNodeSamples.remove(recentNodeSamples.keys.first())
+        }
+        return recent.mapNotNull { (target, sample) -> sample.latencyMs?.let { checkNotNull(target.key) to it } }.toMap() + measured
+    }
 
     private suspend fun measureTargets(
         targets: List<ProbeTarget>, allowIcmpFallback: Boolean,
@@ -116,6 +140,9 @@ class ClientLatencySampler(
     }
 
     companion object {
+        private const val RECENT_NODE_SAMPLE_MILLIS = 30_000L
+        private val recentNodeSamples = linkedMapOf<Pair<String, ProbeTarget>, RecentSample>()
+
         fun startup(context: Context): ClientLatencySampler =
             ClientLatencySampler(context = context, locationTimeoutMillis = 750L, tcpAttempts = 1)
 

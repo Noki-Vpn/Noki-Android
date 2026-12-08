@@ -471,7 +471,7 @@ private class RecordingVpnCoreRuntime(
     },
 ) : VpnCoreRuntime {
     override fun nokiNvCarrier(): String = ""
-    override fun rebindNetwork(): Boolean = true
+    override fun rebindNetwork(underlay: UnderlyingNetworkSnapshot?): Boolean = true
     override fun wake() = Unit
 
     override fun start(config: String, tunFd: Int, routingRules: AppVpnRoutingRules.Ready?): Boolean {
@@ -499,7 +499,7 @@ private class BlockingFirstCancellationVpnCoreRuntime(
     private val release: CountDownLatch,
 ) : VpnCoreRuntime {
     override fun nokiNvCarrier(): String = ""
-    override fun rebindNetwork(): Boolean = true
+    override fun rebindNetwork(underlay: UnderlyingNetworkSnapshot?): Boolean = true
     override fun wake() = Unit
 
     private val cancellationCalls = AtomicInteger(0)

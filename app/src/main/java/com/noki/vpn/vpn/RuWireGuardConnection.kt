@@ -25,6 +25,7 @@ import com.noki.vpn.data.RuForeignNode
 import com.noki.vpn.data.WireGuardKeyStore
 import com.noki.vpn.data.ClientLatencySampler
 import com.noki.vpn.data.EndpointRankingPolicy
+import com.noki.vpn.data.clientLatencyTargetKey
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
@@ -33,7 +34,7 @@ import java.util.concurrent.TimeUnit
 internal data class PreparedRuWireGuardConnection(
     val credential: RuEntryCredential,
     val privateKey: ByteArray,
-    val exitNode: RuForeignNode,
+    val exitNodes: List<RuForeignNode>,
     val enrolled: Boolean = false,
 )
 
@@ -46,7 +47,29 @@ internal class RuWireGuardConnectionCoordinator(
     private val challengeSigner: (String) -> String = DeviceIdentity::signChallenge,
     private val random: () -> Double = { kotlin.random.Random.nextDouble() },
 ) {
-    suspend fun prepare(settings: StoredSettings, excludedPairs: Set<Pair<String, String>> = emptySet()): PreparedRuWireGuardConnection = withTimeoutOrNull(30_000L) {
+    suspend fun renew(settings: StoredSettings, credential: RuEntryCredential): RuEntryCredential {
+        val token = settings.backendAccessToken?.takeIf(String::isNotBlank)
+            ?: throw IllegalStateException("auth_required")
+        val keyId = checkNotNull(credential.publicKeyId)
+        val renewed = enroll(token, settings.backendDeviceId, settings.backendDeviceKey, keyId, credential.relayNodeId)
+        check(renewed.relayNodeId == credential.relayNodeId && renewed.publicKeyId == keyId &&
+            renewed.leaseGeneration != null && (renewed.wireguard.address != credential.wireguard.address ||
+                renewed.leaseGeneration > checkNotNull(credential.leaseGeneration))
+        ) { "ru_entry_renewal_identity_changed" }
+        return renewed
+    }
+
+    private suspend fun enroll(token: String, device: String, deviceKey: String, publicKeyId: String, relayId: String): RuEntryCredential =
+        DeviceIdentity.withChallengeTransaction {
+            val proof = api.createDeviceChallenge(token, device)
+            api.enrollRuEntry(token, device, deviceKey, proof.nonce, challengeSigner(proof.nonce), publicKeyId, relayId)
+        }
+
+    suspend fun prepare(
+        settings: StoredSettings,
+        excludedPairs: Set<Pair<String, String>> = emptySet(),
+        excludedRelays: Set<String> = emptySet(),
+    ): PreparedRuWireGuardConnection = withTimeoutOrNull(30_000L) {
         require(settings.advancedSettings.ruRelayEnabled) {
             "ru_wireguard_selection_invalid"
         }
@@ -92,21 +115,28 @@ internal class RuWireGuardConnectionCoordinator(
             val inventory = try { api.ruRelayCatalog(token, device, deviceKey) } catch (error: Exception) {
                 val transient = error is java.io.IOException || error is BackendException && error.statusCode in setOf(502, 503, 504)
                 val fallback = eligibleExits(settings, savedExits).filter { cachedCredential?.relayNodeId to it.id !in excludedPairs }
-                if (!transient || cachedCredential == null || fallback.isEmpty()) throw error
+                if (!transient || cachedCredential == null || cachedCredential.relayNodeId in excludedRelays ||
+                    fallback.isEmpty()) throw error
                 // Offline fallback is bounded by the existing credential's expiry and the gateway ACK.
-                val exit = EndpointRankingPolicy.rankNodes(fallback, { it.id }, { null }, { 1 }, { null }, random = random).first()
-                return@withTimeoutOrNull PreparedRuWireGuardConnection(cachedCredential, pair.privateKey, exit)
+                val exits = EndpointRankingPolicy.rankNodes(fallback, { it.id }, { null }, { 1 }, { null }, random = random)
+                return@withTimeoutOrNull PreparedRuWireGuardConnection(cachedCredential, pair.privateKey, exits)
             }
             val eligible = eligibleExits(settings, inventory.foreignNodes)
             // An unscoped catalog only includes relays when they share the same entry overlay with its exits.
             val sharedRelayCatalog = inventory.relays.isNotEmpty()
             val exitSamples = if (!sharedRelayCatalog && eligible.size > 1) sampler.measureNodes(eligible,
-                { it.id }, { it.probeHost }, { it.probePort }, { it.probeIp }) else emptyMap()
-            val exits = EndpointRankingPolicy.rankNodes(eligible, { it.id }, { exitSamples[it.id] },
+                ::clientLatencyTargetKey, { it.probeHost }, { it.probePort }, { it.probeIp }, preferRecent = true) else emptyMap()
+            val exits = EndpointRankingPolicy.rankNodes(eligible, { it.id }, { exitSamples[clientLatencyTargetKey(it)] },
                 { it.selectionWeight }, { it.metricsAt }, random = random)
             var lastFailure: Exception = BackendException("ru_relay_pair_unavailable", 503)
-            var keyId: String? = null
-            for (exit in exits) {
+            var cachedKeyId = repository.readRuWireGuardKeyId(userId, device, publicKey)
+            var keyId = cachedKeyId
+            suspend fun registerKey(): String =
+                api.registerRuWireGuardKey(token, device, deviceKey, publicKey).id.also {
+                    repository.saveRuWireGuardKeyId(userId, device, publicKey, it)
+                    keyId = it
+                }
+            for ((exitIndex, exit) in exits.withIndex()) {
                 val catalog = if (sharedRelayCatalog) inventory else try {
                     api.ruRelayCatalog(token, device, deviceKey, exit.id)
                 } catch (error: BackendException) {
@@ -116,24 +146,35 @@ internal class RuWireGuardConnectionCoordinator(
                         else -> throw error
                     }
                 }
-                val eligibleRelays = catalog.relays.filter { it.available && it.pairReady && it.id to exit.id !in excludedPairs }
+                val eligibleRelays = catalog.relays.filter {
+                    it.available && it.pairReady && it.id !in excludedRelays && it.id to exit.id !in excludedPairs
+                }
                 val relaySamples = if (eligibleRelays.size > 1) sampler.measureNodes(eligibleRelays,
-                    { it.id }, { it.probeHost }, { it.probePort }, { it.probeIp }) else emptyMap()
+                    { it.id }, { it.probeHost }, { it.probePort }, { it.probeIp }, preferRecent = true) else emptyMap()
                 val relays = EndpointRankingPolicy.rankNodes(eligibleRelays, { it.id }, { relaySamples[it.id] },
                     { it.selectionWeight }, { it.metricsAt }, random = random)
                 for (relay in relays) {
                     try {
                         val credential = if (cachedCredential?.relayNodeId == relay.id &&
                             relay.wireguardEndpoint == cachedCredential.wireguard.endpoint) cachedCredential else {
-                            if (keyId == null) keyId = api.registerRuWireGuardKey(token, device, deviceKey, publicKey).id
-                            DeviceIdentity.withChallengeTransaction {
-                                val proof = api.createDeviceChallenge(token, device)
-                                api.enrollRuEntry(token, device, deviceKey, proof.nonce, challengeSigner(proof.nonce), checkNotNull(keyId), relay.id)
+                            val registeredKeyId = keyId ?: registerKey()
+                            try {
+                                enroll(token, device, deviceKey, registeredKeyId, relay.id)
+                            } catch (error: BackendException) {
+                                if (registeredKeyId != cachedKeyId || error.statusCode != 403 ||
+                                    error.message != "ru_entry_key_unavailable") throw error
+                                cachedKeyId = null
+                                repository.clearRuWireGuardKeyId(userId, device, publicKey, registeredKeyId)
+                                keyId = null
+                                enroll(token, device, deviceKey, registerKey(), relay.id)
                             }
                         }
                         check(credential.expiresAtEpochMillis > System.currentTimeMillis()) { "ru_entry_expired" }
                         repository.saveRuEntry(userId, device, publicKey, credential, inventory.foreignNodes)
-                        return@withTimeoutOrNull PreparedRuWireGuardConnection(credential, pair.privateKey, exit, enrolled = credential !== cachedCredential)
+                        val relayExits = if (sharedRelayCatalog) exits.drop(exitIndex)
+                            .filter { relay.id to it.id !in excludedPairs } else listOf(exit)
+                        return@withTimeoutOrNull PreparedRuWireGuardConnection(credential, pair.privateKey, relayExits,
+                            enrolled = credential !== cachedCredential)
                     } catch (error: BackendException) {
                         if (error.statusCode != 503) throw error
                         lastFailure = error

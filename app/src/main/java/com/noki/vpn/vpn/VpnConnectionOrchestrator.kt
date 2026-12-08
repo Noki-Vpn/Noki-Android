@@ -187,7 +187,12 @@ internal class VpnConnectionOrchestrator(
     @Synchronized
     fun nokiNvCarrier(): String = if (currentState == VpnConnectionState.CONNECTED) core.nokiNvCarrier() else ""
 
-    fun rebindNetwork(): Boolean = core.rebindNetwork()
+    fun rebindNetwork(underlay: UnderlyingNetworkSnapshot): Boolean = core.rebindNetwork(underlay)
+
+    fun invalidateDns(): Boolean = core.invalidateDns()
+
+    fun updateYoutubeEndpoint(config: String): Boolean = core.updateYoutubeEndpoint(config)
+    fun prepareYoutubeProbe(): VpnReadinessProbe? = core.prepareYoutubeProbe()
 
     fun wake() = core.wake()
 

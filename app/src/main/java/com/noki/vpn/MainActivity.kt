@@ -255,7 +255,15 @@ class MainActivity : ComponentActivity() {
             filter,
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
-        startService(AppVpnService.queryStateIntent(this))
+        val runtime = AppVpnService.liveRuntimeState()
+        viewModel.updateConnectionState(
+            state = runtime.state,
+            reason = runtime.reason.orEmpty(),
+            connectedAtMillis = runtime.connectedAtMillis,
+            runtimeMode = runtime.runtimeMode,
+            latencyMs = runtime.latencyMs,
+            nokiNvCarrier = runtime.nokiNvCarrier,
+        )
     }
 
     override fun onResume() {

@@ -8,6 +8,29 @@ import java.util.concurrent.TimeUnit
 
 class DelayedTaskSchedulerTest {
     @Test
+    fun `wake runs an elapsed deadline once even when the Handler callback is still queued`() {
+        var elapsed = 10L
+        val queued = mutableListOf<Runnable>()
+        val scheduler = HandlerDelayedTaskScheduler(
+            postDelayed = { runnable, _ -> queued.add(runnable) },
+            removeCallbacks = { runnable -> queued.remove(runnable) },
+            nowMillis = { elapsed },
+        )
+        val owner = Any()
+        var calls = 0
+        scheduler.schedule(owner, 100L) { calls++ }
+        val pending = queued.single()
+        scheduler.runDue(owner)
+        assertEquals(0, calls)
+
+        elapsed += 1_000L
+        scheduler.runDue(owner)
+        pending.run()
+        assertEquals(1, calls)
+        assertTrue(queued.isEmpty())
+    }
+
+    @Test
     fun `dequeued callback replaced before execution does not run`() {
         val queued = mutableListOf<Runnable>()
         val scheduler = HandlerDelayedTaskScheduler(

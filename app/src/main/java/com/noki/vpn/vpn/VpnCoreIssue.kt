@@ -6,12 +6,18 @@ enum class VpnCoreIssue(
     val logMessage: String,
 ) {
     DNS_TIMEOUT("dns_timeout"),
-    PROXY_TCP_TIMEOUT("proxy_tcp_timeout");
+    PROXY_TCP_TIMEOUT("proxy_tcp_timeout"),
+    ENTRY_ROUTE_EXIT_REJECTED("entry_route_exit_rejected"),
+    ENTRY_ROUTE_NO_HANDSHAKE("entry_route_no_handshake");
 
     companion object {
         fun fromThrowable(error: Throwable): VpnCoreIssue? {
             var current: Throwable? = error
             while (current != null) {
+                when (current.message) {
+                    ENTRY_ROUTE_EXIT_REJECTED.logMessage -> return ENTRY_ROUTE_EXIT_REJECTED
+                    ENTRY_ROUTE_NO_HANDSHAKE.logMessage -> return ENTRY_ROUTE_NO_HANDSHAKE
+                }
                 fromDiagnosticText("${current::class.java.name}: ${current.message.orEmpty()}")?.let { return it }
                 current = current.cause
             }

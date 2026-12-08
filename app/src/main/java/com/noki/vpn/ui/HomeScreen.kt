@@ -42,6 +42,7 @@ import com.noki.vpn.R
 import com.noki.vpn.data.EndpointSelectionMode
 import com.noki.vpn.data.VpnConnectionState
 import com.noki.vpn.data.ServerSelectionMode
+import com.noki.vpn.data.ruCountryDisplayName
 import com.noki.vpn.data.usesRuForeignNodeCatalog
 import com.noki.vpn.isCurrentServerSelection
 import com.noki.vpn.data.appRoutingModeLabel
@@ -85,7 +86,7 @@ fun HomeScreen(
                 state.userProfile.actualCountryCode
             } else selectedForeignNode?.countryCode ?: state.userProfile.selectedCountryCode
             val ruCountry = ruCountryCode.takeIf { it.isNotBlank() }
-                ?.let { Locale("", it).getDisplayCountry(Locale(language.tag)) }
+                ?.let { state.ruForeignNodes.ruCountryDisplayName(it, language, state.locations) }
             val multiHop = state.advancedSettings.multiHop
             val isConnected = state.connectionState == VpnConnectionState.CONNECTED ||
                 state.connectionState == VpnConnectionState.CONNECTING
@@ -347,7 +348,7 @@ fun HomeScreen(
                 val code = dialog.locationCode
                 val serverName = when (dialog.mode) {
                     ServerSelectionMode.AUTO -> tr(language, "Автовыбор", "Automatic")
-                    ServerSelectionMode.COUNTRY -> if (usesRuCatalog) Locale("", code).getDisplayCountry(Locale(language.tag))
+                    ServerSelectionMode.COUNTRY -> if (usesRuCatalog) state.ruForeignNodes.ruCountryDisplayName(code, language, state.locations)
                         else state.locations.firstOrNull { it.code.equals(code, true) }?.country ?: code
                     ServerSelectionMode.SERVER -> (if (usesRuCatalog) state.ruForeignNodes.firstOrNull { it.id == code }?.name
                         else state.locations.flatMap { it.servers }.firstOrNull { it.id == code }?.name)

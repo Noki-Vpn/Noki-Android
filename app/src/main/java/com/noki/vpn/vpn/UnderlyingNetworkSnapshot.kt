@@ -8,4 +8,5 @@ internal data class UnderlyingNetworkSnapshot(
     val vpnShouldBeMetered: Boolean,
     val details: String,
     val network: android.net.Network? = null,
+    val dnsSignature: String = "",
 )

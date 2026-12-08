@@ -3,7 +3,12 @@ package com.noki.vpn.vpn
 internal interface VpnCoreRuntime {
     fun start(config: String, tunFd: Int, routingRules: AppVpnRoutingRules.Ready? = null): Boolean
 
-    fun rebindNetwork(): Boolean
+    fun rebindNetwork(underlay: UnderlyingNetworkSnapshot? = null): Boolean
+
+    fun invalidateDns(): Boolean = false
+
+    fun updateYoutubeEndpoint(config: String): Boolean = false
+    fun prepareYoutubeProbe(): VpnReadinessProbe? = null
 
     fun wake()
 

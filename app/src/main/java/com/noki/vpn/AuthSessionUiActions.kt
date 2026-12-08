@@ -27,7 +27,7 @@ internal fun AppUiRuntime.logout() {
     val staleClientLatencyRefresh = clientLatencyRefreshJob
     clientLatencyRefreshJob = null
     clientLatencyRefreshTarget = null
-    clientLatencyRefreshNetworkSignature = null
+    clientLatencyNetworkSignature = null
     clientLatencyByTarget = emptyMap()
     lastServerStatsRefreshElapsedMs = 0L
     staleClientLatencyRefresh?.cancel()

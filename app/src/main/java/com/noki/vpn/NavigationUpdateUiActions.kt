@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -360,17 +361,25 @@ internal fun AppUiRuntime.installAndroidUpdate() {
         )
         return
     }
-    if (uiState.androidUpdate.isReadyToInstall) {
-        scope.launch {
-            if (!androidUpdateCoordinator.launchReadyUpdate(explicit = true)) {
+    fun isCurrent() = authSessionCoordinator.isCurrent(attempt) && uiState.androidUpdate.update == update
+    scope.launch {
+        val work = androidUpdateCoordinator.observeDownloads().first()
+        if (!isCurrent() || (work != null && !work.state.isFinished)) return@launch
+        when (androidUpdateCoordinator.launchReadyUpdate(work, update, explicit = true, isCurrent = ::isCurrent)) {
+            AndroidUpdateCoordinator.LaunchResult.Unavailable -> {
+                if (!isCurrent()) return@launch
+                AndroidUpdateWorker.enqueue(application, update, repository.load().backendDeviceId)
                 uiState = uiState.copy(androidUpdate = uiState.androidUpdate.copy(
+                    isDownloading = true, isReadyToInstall = false, error = null,
+                ))
+            }
+            AndroidUpdateCoordinator.LaunchResult.Failed -> {
+                if (isCurrent()) uiState = uiState.copy(androidUpdate = uiState.androidUpdate.copy(
                     error = tr(language, "Не удалось открыть установщик APK", "Failed to open APK installer"),
                 ))
             }
+            AndroidUpdateCoordinator.LaunchResult.Launched, AndroidUpdateCoordinator.LaunchResult.Skipped -> Unit
         }
-    } else {
-        AndroidUpdateWorker.enqueue(application, update, repository.load().backendDeviceId)
-        uiState = uiState.copy(androidUpdate = uiState.androidUpdate.copy(isDownloading = true, error = null))
     }
 }
 

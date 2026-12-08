@@ -457,10 +457,14 @@ class BackendApiClient(
 
     suspend fun createYoutubeAccess(token: String, requestId: String, deviceId: String,
                                      deviceKey: String, publicKeyId: String,
-                                     nodeRttSamples: List<RuRelayRttSample> = emptyList()): BackendYoutubeAccess =
+                                     nodeRttSamples: List<RuRelayRttSample> = emptyList(),
+                                     avoidNodeIds: List<String> = emptyList()): BackendYoutubeAccess =
         youtubeAccessRequest(token, deviceId, deviceKey, "/vpn/youtube-access",
             JSONObject().put("request_id", canonicalRuUuid(requestId)).put("public_key_id", canonicalRuUuid(publicKeyId))
-                .apply { if (nodeRttSamples.isNotEmpty()) put("node_rtt_samples", nodeRttSamples.toNodeRttJson()) })
+                .apply {
+                    if (nodeRttSamples.isNotEmpty()) put("node_rtt_samples", nodeRttSamples.toNodeRttJson())
+                    if (avoidNodeIds.isNotEmpty()) put("avoid_node_ids", JSONArray(avoidNodeIds.map(::canonicalRuUuid)))
+                })
 
     suspend fun pollYoutubeAccess(token: String, deviceId: String, deviceKey: String,
                                   grantId: String): BackendYoutubeAccess =
@@ -485,6 +489,7 @@ class BackendApiClient(
             val signature = challengeSigner(proof.nonce)
             val url = jsonApi.apiUrl(path).toHttpUrl().newBuilder().addQueryParameter("device_id", deviceId).build()
             val request = Request.Builder().url(url).header("Authorization", "Bearer $token")
+                .header("X-Noki-Youtube-Health", "1")
                 .currentDeviceHeaders(deviceId, deviceKey)
                 .header("X-Device-Nonce", proof.nonce).header("X-Device-Signature", signature)
             if (path == "/vpn/youtube-access") payload!!.put("device_id", deviceId).put("device_key", deviceKey)
@@ -522,9 +527,9 @@ class BackendApiClient(
         token: String, deviceId: String, deviceKey: String, nonce: String, signature: String,
         publicKeyId: String, relayNodeId: String,
     ): RuEntryCredential = RuWireGuardSessionJsonParser.parseEntryCredential(
-        postJson("/vpn/ru-entry", JSONObject().put("device_id", deviceId).put("device_key", deviceKey)
+        jsonApi.post("/vpn/ru-entry", JSONObject().put("device_id", deviceId).put("device_key", deviceKey)
             .put("device_nonce", nonce).put("device_signature", signature).put("public_key_id", canonicalRuUuid(publicKeyId))
-            .put("relay_node_id", canonicalRuUuid(relayNodeId)), token),
+            .put("relay_node_id", canonicalRuUuid(relayNodeId)), token, headers = mapOf("X-Noki-Wait-For-Peer" to "1")),
         expectedRelay = relayNodeId,
     )
 
@@ -901,7 +906,8 @@ class BackendApiClient(
         deviceName: String,
         logsText: String,
         incident: VpnIncidentReport? = null,
-    ) = contentClient.uploadAppLogs(token, deviceId, deviceKey, deviceName, logsText, incident)
+        attachments: List<AppLogAttachment> = emptyList(),
+    ) = contentClient.uploadAppLogs(token, deviceId, deviceKey, deviceName, logsText, incident, attachments)
 
     suspend fun uploadEndpointHealthEvents(
         token: String,
