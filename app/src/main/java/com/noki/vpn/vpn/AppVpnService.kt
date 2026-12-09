@@ -1,16 +1,20 @@
 package com.noki.vpn.vpn
 
+import android.app.AlarmManager
 import android.app.KeyguardManager
-
 import android.app.Notification
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.VpnService
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import androidx.core.content.ContextCompat
 import com.noki.vpn.AppNotificationPoller
 import com.noki.vpn.AppLogUploadCoordinator
 import com.noki.vpn.NokiQuickSettingsTileService
@@ -68,6 +72,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import java.net.SocketTimeoutException
 import java.util.Locale
 import java.time.Instant
 import java.util.UUID
@@ -139,6 +144,8 @@ class AppVpnService : VpnService() {
     private val entryRouteCheckOwner = Any()
     private val reboundEntryCheck = AtomicReference<Job?>()
     private val entryRouteExpiryOwner = Any()
+    private val ruEntryRenewalAlarm = RuEntryRenewalAlarm(this)
+    private var entryRouteNowMillis: () -> Long = System::currentTimeMillis
     private var nextRuEntryRenewalAt = 0L
     private val youtubeRoutingOwner = Any()
     private val youtubeConnection by lazy {
@@ -183,7 +190,8 @@ class AppVpnService : VpnService() {
             updateActiveNotification = ::updateActiveNotification,
             pollNotifications = ::pollAppNotifications,
         )
-        screenStateMonitor = VpnScreenStateMonitor(this, ::resumeWakeChecks, ::handleScreenStateChanged)
+        screenStateMonitor = VpnScreenStateMonitor(this, ::resumeWakeChecks, ::handleScreenStateChanged,
+            onDeviceIdleExit = ::resumeAfterDeviceIdle)
         val tunFactory = AndroidTunInterfaceFactory(this)
         ruTunFactory = tunFactory
         underlyingNetworkSource = AndroidUnderlyingNetworkSource(this)
@@ -295,7 +303,7 @@ class AppVpnService : VpnService() {
             onStart = { owner, settings -> startConnectedSidecars(owner, settings) },
             onStop = { owner -> stopConnectedSidecars(owner) },
         )
-        val controller = VpnCoreController(applicationContext, protectSocket = { protect(it) }) {
+        val controller = VpnCoreController(applicationContext, protectSocket = { protect(it) }, underlay = underlyingNetworkSource) {
             publishIfCurrentService { startService(Intent(this, AppVpnService::class.java).setAction(ACTION_STOP)
                 .putExtra(EXTRA_RELEASE_RU_ENTRY, false)) }
         }
@@ -620,13 +628,21 @@ class AppVpnService : VpnService() {
             }
             throw cancelled
         } catch (error: Throwable) {
-            if (connectionOrchestrator.isCurrent(generationId)) {
+            connectionOrchestrator.withLifecycleLock {
+                if (!isCurrentService() || !connectionOrchestrator.isCurrent(generationId)) return@withLifecycleLock
                 val authorizationRefused = isRuAuthorizationRefusal(error)
+                val reason = error.message ?: "ru_wireguard_prepare_failed"
                 if (!authorizationRefused && underlyingNetworkSource.currentSnapshot()?.signature != underlay.signature) {
                     restartRuAfterUnderlayChange(generationId)
                 } else {
-                    failStart(repository, error.message ?: "ru_wireguard_prepare_failed", error,
-                        retryBlockedTunnel = !authorizationRefused)
+                    val prepareError = if (reason == "ru_wireguard_session_timeout") {
+                        SocketTimeoutException(reason).apply { initCause(error) }
+                    } else error
+                    if (BackendRetryPolicy.isTransient(prepareError)) {
+                        handlePrepareFailure(repository, reason, prepareError, destructiveOnFailure = true)
+                    } else {
+                        failStart(repository, reason, error, retryBlockedTunnel = !authorizationRefused)
+                    }
                 }
             }
             return
@@ -698,7 +714,7 @@ class AppVpnService : VpnService() {
                             failStart(repository, "selection_changed")
                             return@withLifecycleLock
                         }
-                        val leaseValid = prepared.credential.expiresAtEpochMillis > System.currentTimeMillis()
+                    val leaseValid = prepared.credential.expiresAtEpochMillis > entryRouteNowMillis()
                         if (VpnReadinessPolicy.accept(result?.delayMs) && leaseValid) {
                             selectedExit = exit
                             readiness = result?.delayMs
@@ -1070,7 +1086,7 @@ class AppVpnService : VpnService() {
         delayedTaskScheduler.cancel(underlayOutageOwner)
         delayedTaskScheduler.cancel(underlayRebindOwner)
         cancelReboundEntryCheck()
-        delayedTaskScheduler.cancel(entryRouteExpiryOwner)
+        cancelEntryRouteExpiry()
         nextRuEntryRenewalAt = 0L
         wakeCheckPending.set(false)
         transientRecoveryAttempt = 0
@@ -1803,11 +1819,14 @@ class AppVpnService : VpnService() {
         rollbackOnFailure: Boolean = true,
         underlay: UnderlyingNetworkSnapshot? = null,
         canActivate: () -> Boolean = { true },
+        recoveringTransport: Boolean = false,
     ): Boolean = connectionOrchestrator.withLifecycleLock {
+        val state = currentState
+        val canReplaceCore = state == VpnConnectionState.CONNECTED ||
+            (!rollbackOnFailure && (state == VpnConnectionState.FAILED ||
+                recoveringTransport && state == VpnConnectionState.CONNECTING))
         if (!canActivate() || !connectionOrchestrator.isCurrent(generationId) ||
-            tunnel !== activeTunnel ||
-            (currentState != VpnConnectionState.CONNECTED &&
-                (rollbackOnFailure || currentState != VpnConnectionState.FAILED))
+            tunnel !== activeTunnel || !canReplaceCore
         ) {
             return@withLifecycleLock false
         }
@@ -1868,7 +1887,7 @@ class AppVpnService : VpnService() {
                 connectedSettings,
                 preparationBaseline = preparationBaseline,
                 generationId = generationId,
-                resetConnectedAt = true,
+                resetConnectedAt = !recoveringTransport,
                 readinessLatencyMs = nextReadiness,
                 persistSettings = !runtimeSettingsOnly,
                 activationKind = ConnectedActivationKind.EXISTING_TUN,
@@ -2269,11 +2288,14 @@ class AppVpnService : VpnService() {
                     WatchdogAction.None -> Unit
                     WatchdogAction.Refresh -> {
                         val desired = settingsStore.load()
-                        if (ruRoute != null || tunnel?.isAvailable() != true || desired.profile != settings.profile ||
-                            VpnSettingsTransactionPolicy.candidateBecameStale(settings, desired) ||
-                            !ConnectedWatchdogPolicy.automaticRecoveryAllowed(settings.userProfile.serverSelectionMode)
-                        ) restartVpn(VpnPreparationStrategy.FreshOnly)
-                        else recoverConnectedVpn(settings)
+                        when {
+                            tunnel?.isAvailable() != true || desired.profile != settings.profile ||
+                                VpnSettingsTransactionPolicy.candidateBecameStale(settings, desired) ->
+                                restartVpn(VpnPreparationStrategy.FreshOnly)
+                            ruRoute != null || !ConnectedWatchdogPolicy.automaticRecoveryAllowed(settings.userProfile.serverSelectionMode) ->
+                                reconnectAfterUnderlayFailure()
+                            else -> recoverConnectedVpn(settings)
+                        }
                     }
                     WatchdogAction.ReleaseOutsideLockdown -> {
                         connectionOrchestrator.invalidate()
@@ -2451,16 +2473,27 @@ class AppVpnService : VpnService() {
         checkConnectionAfterWake()
     }
 
+    private fun resumeAfterDeviceIdle() {
+        val wasBlocked = lastUnderlyingAvailability == UnderlyingNetworkAvailability.Blocked
+        networkMonitor.refresh()
+        runDueVpnTasks()
+        if (!wasBlocked && currentState == VpnConnectionState.CONNECTED) requestReboundHealthCheck()
+    }
+
     private fun runDueVpnTasks() {
         delayedTaskScheduler.runDue(temporaryLeaseExpiryOwner)
         delayedTaskScheduler.runDue(entryRouteExpiryOwner)
         delayedTaskScheduler.runDue(lockdownRecoveryOwner)
         delayedTaskScheduler.runDue(transientRecoveryOwner)
         delayedTaskScheduler.runDue(underlayOutageOwner)
+        delayedTaskScheduler.runDue(underlayRebindOwner)
+        delayedTaskScheduler.runDue(entryRouteCheckOwner)
     }
 
-    private fun checkConnectionAfterWake() {
-        if (!wakeCheckPending.get() || getSystemService(KeyguardManager::class.java)?.isDeviceLocked == true) return
+    private fun checkConnectionAfterWake(requireUnlocked: Boolean = true) {
+        if (!wakeCheckPending.get() ||
+            (requireUnlocked && getSystemService(KeyguardManager::class.java)?.isDeviceLocked == true)
+        ) return
         val generation = connectionOrchestrator.currentGenerationId()
         val activeTunnel = tunnel ?: return
         val network = currentRuntimeUnderlay() ?: return
@@ -2494,7 +2527,7 @@ class AppVpnService : VpnService() {
                 }
             } finally {
                 wakeProbeInFlight.set(false)
-                checkConnectionAfterWake()
+                checkConnectionAfterWake(requireUnlocked)
             }
         }
     }
@@ -2536,7 +2569,8 @@ class AppVpnService : VpnService() {
         observation: UnderlyingNetworkObservation<UnderlyingNetworkSnapshot> = underlyingNetworkSource.currentObservation(),
     ): UnderlyingNetworkSnapshot? = observation.candidate?.takeIf {
         observation.availability == UnderlyingNetworkAvailability.Validated ||
-            (it.signature == confirmedUnvalidatedUnderlay && underlayLossRevision.get() == reboundLossRevision)
+            (observation.availability == UnderlyingNetworkAvailability.Unvalidated &&
+                it.signature == confirmedUnvalidatedUnderlay && underlayLossRevision.get() == reboundLossRevision)
     }
 
     private fun restartRuAfterUnderlayChange(generation: Long) {
@@ -2581,10 +2615,10 @@ class AppVpnService : VpnService() {
         ) {
             SettingsRepository(this).recordAppLog(
                 category = "vpn",
-                message = if (availability == UnderlyingNetworkAvailability.None) {
-                    "underlay_none"
-                } else {
-                    "underlay_waiting_validation"
+                message = when (availability) {
+                    UnderlyingNetworkAvailability.None -> "underlay_none"
+                    UnderlyingNetworkAvailability.Blocked -> "underlay_access_blocked"
+                    else -> "underlay_waiting_validation"
                 },
                 details = observation.candidate?.details,
                 serverCountry = notificationServerLabel,
@@ -2610,10 +2644,12 @@ class AppVpnService : VpnService() {
                 underlayLossRevision.incrementAndGet()
                 confirmedUnvalidatedUnderlay = null
                 watchdogController.resetNetworkEvidence()
+            } else if (availability == UnderlyingNetworkAvailability.Blocked && previousAvailability != availability) {
+                watchdogController.resetNetworkEvidence()
             }
             if (!waiting || observation.candidate == null) delayedTaskScheduler.cancel(underlayRebindOwner)
             cancelReboundEntryCheck()
-            if (waiting) {
+            if (waiting && availability == UnderlyingNetworkAvailability.Unvalidated) {
                 observation.candidate?.let(::checkUnvalidatedUnderlay)
             } else if (previousAvailability == null || previousAvailability == UnderlyingNetworkAvailability.Validated) {
                 scheduleUnderlayOutage()
@@ -2629,7 +2665,7 @@ class AppVpnService : VpnService() {
                 recovery()
                 return
             }
-            handleUnderlyingNetworkSnapshot(usableUnderlay)
+            handleUnderlyingNetworkSnapshot(usableUnderlay, verifyExisting = previousAvailability == UnderlyingNetworkAvailability.Blocked)
         }
     }
 
@@ -2647,14 +2683,18 @@ class AppVpnService : VpnService() {
                         scheduleUnderlayOutage()
                         return@withLifecycleLock
                     }
-                    underlayLossRevision.incrementAndGet()
-                    confirmedUnvalidatedUnderlay = null
+                    if (latest.availability != UnderlyingNetworkAvailability.Blocked) {
+                        underlayLossRevision.incrementAndGet()
+                        confirmedUnvalidatedUnderlay = null
+                    }
                     watchdogController.resetNetworkEvidence()
                     broadcastState(VpnConnectionState.CONNECTING, "underlay_unavailable")
                     startOwnedForeground(NOTIFICATION_ID, createNotification(
                         title = "VPN ожидает сеть", text = "Ищем доступное подключение.", showActions = true,
                     ))
-                    latest.candidate?.let(::checkUnvalidatedUnderlay)
+                    if (latest.availability == UnderlyingNetworkAvailability.Unvalidated) {
+                        latest.candidate?.let(::checkUnvalidatedUnderlay)
+                    }
                 }
             }
         }
@@ -2667,7 +2707,7 @@ class AppVpnService : VpnService() {
         handleUnderlyingNetworkSnapshot(candidate)
     }
 
-    private fun handleUnderlyingNetworkSnapshot(nextUnderlyingSnapshot: UnderlyingNetworkSnapshot) {
+    private fun handleUnderlyingNetworkSnapshot(nextUnderlyingSnapshot: UnderlyingNetworkSnapshot, verifyExisting: Boolean = false) {
         if (!canMaintainUnderlay()) return
         val previousKind = activeEndpointNetworkKind
         val nextKind = nextUnderlyingSnapshot.kind
@@ -2680,6 +2720,10 @@ class AppVpnService : VpnService() {
             nextSignature = nextUnderlyingSnapshot.signature,
         )
         if (plan.action == VpnHandoverPolicy.Action.NoAction) {
+            if (verifyExisting || waitingForUnderlay()) {
+                rebindUnderlyingNetwork(nextUnderlyingSnapshot, lossRevision, checkExisting = true)
+                return
+            }
             if (previousUnderlay?.dnsSignature != nextUnderlyingSnapshot.dnsSignature) {
                 refreshUnderlyingDns(nextUnderlyingSnapshot)
             } else {
@@ -2737,14 +2781,17 @@ class AppVpnService : VpnService() {
         }
     }
 
-    private fun rebindUnderlyingNetwork(next: UnderlyingNetworkSnapshot, lossRevision: Long, attempt: Int = 0) {
+    private fun rebindUnderlyingNetwork(
+        next: UnderlyingNetworkSnapshot, lossRevision: Long, attempt: Int = 0, checkExisting: Boolean = false,
+    ) {
         val owner = connectionOrchestrator.snapshot().owner
         val activeTunnel = tunnel ?: return
         val activeRuRoute = ruRoute
         val mode = currentRuntimeMode
         val recovering = waitingForUnderlay()
-        fun candidate(): UnderlyingNetworkSnapshot? = if (recovering) underlyingNetworkSource.currentObservation().candidate
-            else currentRuntimeUnderlay()
+        fun candidate(): UnderlyingNetworkSnapshot? = if (recovering) underlyingNetworkSource.currentObservation().let {
+            it.candidate.takeIf { _ -> it.availability != UnderlyingNetworkAvailability.Blocked }
+        } else currentRuntimeUnderlay()
         fun admitted(): Boolean = isCurrentService() &&
             connectionOrchestrator.snapshot().owner == owner &&
             connectionOrchestrator.transitionSnapshot().operation != VpnConnectionOperation.STOP &&
@@ -2756,12 +2803,19 @@ class AppVpnService : VpnService() {
             candidate()?.signature == next.signature
         backgroundScope.launch {
             connectionOrchestrator.withLifecycleLock {
-                if (!admitted() || (activeUnderlyingNetworkSignature == next.signature &&
+                if (!admitted() || (!checkExisting && activeUnderlyingNetworkSignature == next.signature &&
                         reboundLossRevision == lossRevision)) return@withLifecycleLock
-                val reopened = connectionOrchestrator.rebindNetwork(next)
-                if (!admitted()) return@withLifecycleLock
                 val exit = activeRuRoute?.exitNodeId ?: activeSettings?.profile?.entryRouteExit()
-                val ready = reopened && (!recovering || confirmRecoveredUnderlay(next, exit))
+                val existingReady = checkExisting && run {
+                    connectionOrchestrator.wake()
+                    if (connectionOrchestrator.currentUnderlay()?.dnsSignature != next.dnsSignature) {
+                        connectionOrchestrator.invalidateDns()
+                    }
+                    confirmRecoveredUnderlay(next, exit)
+                }
+                if (!admitted()) return@withLifecycleLock
+                val ready = existingReady || (connectionOrchestrator.rebindNetwork(next) &&
+                    (!(recovering || checkExisting) || confirmRecoveredUnderlay(next, exit)))
                 if (!admitted()) return@withLifecycleLock
                 if (ready) {
                     connectionOrchestrator.updateUnderlay(next)
@@ -2769,23 +2823,29 @@ class AppVpnService : VpnService() {
                     next.network?.let { runCatching { setUnderlyingNetworks(arrayOf(it)) } }
                     reboundLossRevision = lossRevision
                     delayedTaskScheduler.cancel(underlayRebindOwner)
-                    if (recovering) {
+                    if (recovering || checkExisting) {
                         confirmedUnvalidatedUnderlay = next.signature.takeIf {
                             underlyingNetworkSource.currentSnapshot()?.signature != it
                         }
                         wakeCheckPending.set(false)
                         watchdogController.recordEvidence(WatchdogEvidence.VPN_PROBE)
-                        broadcastState(VpnConnectionState.CONNECTED)
-                        startOwnedForeground(NOTIFICATION_ID, createActiveNotification())
+                        if (recovering) {
+                            broadcastState(VpnConnectionState.CONNECTED)
+                            startOwnedForeground(NOTIFICATION_ID, createActiveNotification())
+                        }
                     } else if (exit != null) confirmReboundEntryRoute(exit, ::admitted)
                     else requestReboundHealthCheck()
                     SettingsRepository(this@AppVpnService).recordAppLog("vpn",
-                        message = if (activeRuRoute != null) "ru_wireguard_underlay_rebound" else "underlay_rebound",
+                        message = when {
+                            existingReady -> "underlay_access_resumed"
+                            activeRuRoute != null -> "ru_wireguard_underlay_rebound"
+                            else -> "underlay_rebound"
+                        },
                         details = "tun_preserved=true; runtime_preserved=true")
                 } else if (currentRuntimeUnderlay()?.signature == next.signature) {
                     if (attempt < 2) {
                         delayedTaskScheduler.schedule(underlayRebindOwner, REBIND_RETRY_MS) {
-                            if (admitted()) rebindUnderlyingNetwork(next, lossRevision, attempt + 1)
+                            if (admitted()) rebindUnderlyingNetwork(next, lossRevision, attempt + 1, checkExisting)
                         }
                     } else {
                         notificationHandler.post {
@@ -2803,17 +2863,22 @@ class AppVpnService : VpnService() {
 
     private suspend fun confirmRecoveredUnderlay(next: UnderlyingNetworkSnapshot, exit: String?): Boolean {
         if (exit != null) {
+            val repository = SettingsRepository(this)
             val deadline = SystemClock.elapsedRealtime() + VpnProbePlanPolicy.WATCHDOG_TOTAL_TIMEOUT_MILLIS
-            val proof = probeEntryRoute(SettingsRepository(this), exit, enrollment = false, deadline = deadline,
+            val proof = probeEntryRoute(repository, exit, enrollment = false, deadline = deadline,
                 candidate = next)
-            if (!VpnReadinessPolicy.accept(proof?.delayMs)) return false
+            if (!VpnReadinessPolicy.accept(proof?.delayMs)) {
+                recordDiagnostic(repository, "underlay_entry_route_check",
+                    "issue=${proof?.issue?.logMessage ?: "entry_route_not_confirmed"}", level = "warn")
+                return false
+            }
         }
         return VpnReadinessPolicy.accept(measureRuntimeReadiness(recovery = false, watchdog = true))
     }
 
     private fun requestReboundHealthCheck() {
         wakeCheckPending.set(true)
-        checkConnectionAfterWake()
+        checkConnectionAfterWake(requireUnlocked = false)
     }
 
     private fun confirmReboundEntryRoute(exit: String, admitted: () -> Boolean, attempt: Int = 0) {
@@ -2850,8 +2915,53 @@ class AppVpnService : VpnService() {
     }
 
     private fun reconnectAfterUnderlayFailure() {
-        if (currentRuntimeMode == VpnRuntimeMode.AUTH_TEMP) restartTemporaryVpn()
-        else restartVpn(VpnPreparationStrategy.FreshOnly)
+        if (connectionOrchestrator.transitionSnapshot().active) return
+        if (currentRuntimeMode == VpnRuntimeMode.AUTH_TEMP) {
+            restartTemporaryVpn()
+            return
+        }
+        val active = connectionOrchestrator.snapshot()
+        val settings = active.activeSettings
+        val activeTunnel = tunnel?.takeIf { it.isAvailable() }
+        val route = ruRoute
+        val underlay = underlyingNetworkSource.currentSnapshot() ?: return
+        if (settings == null || activeTunnel == null ||
+            !runtimeAccountUnchanged(settings, settingsStore.load()) ||
+            (route?.let { it.credential.expiresAtEpochMillis <= System.currentTimeMillis() }
+                ?: !VpnProfileValidator.isUsable(settings))
+        ) {
+            restartVpn(VpnPreparationStrategy.FreshOnly)
+            return
+        }
+
+        val repository = SettingsRepository(this)
+        fun canReplace(): Boolean = isCurrentService() &&
+            runtimeAccountUnchanged(settings, settingsStore.load()) &&
+            ruRoute === route && (route == null || route.credential.expiresAtEpochMillis > System.currentTimeMillis()) &&
+            underlyingNetworkSource.currentSnapshot()?.signature == underlay.signature
+        launchConnectionTransition(repository) { generationId ->
+            if (connectionOrchestrator.snapshot().owner != active.owner) return@launchConnectionTransition
+            val restored = replaceCoreOnExistingTunnel(
+                repository = repository,
+                settings = settings,
+                preparationBaseline = settings,
+                previousSettings = settings,
+                previousNetworkKind = activeEndpointNetworkKind,
+                activeTunnel = activeTunnel,
+                generationId = generationId,
+                rollbackOnFailure = false,
+                underlay = underlay,
+                canActivate = ::canReplace,
+                recoveringTransport = true,
+            )
+            if (restored || !connectionOrchestrator.isCurrent(generationId) || !isCurrentService()) return@launchConnectionTransition
+            if (underlyingNetworkSource.currentSnapshot() != null) {
+                restartVpn(VpnPreparationStrategy.FreshOnly)
+            } else {
+                broadcastState(VpnConnectionState.FAILED, "underlay_unavailable")
+                scheduleTransientRecovery(repository, settings, incidentId = null)
+            }
+        }
     }
 
     private fun stopNetworkChangeMonitor() {
@@ -3470,38 +3580,58 @@ class AppVpnService : VpnService() {
     }
 
     private fun scheduleEntryRouteExpiry(owner: RuntimeOwner, settings: StoredSettings) {
-        val credential = ruRoute?.credential
+        val route = ruRoute
+        val credential = route?.credential
         val expiresAt = credential?.expiresAtEpochMillis ?: settings.profile.entryRouteExpiresAt ?: return
-        val expiresIn = (expiresAt - System.currentTimeMillis()).coerceAtLeast(0L)
-        val delayMillis = if (credential?.leaseGeneration != null && credential.publicKeyId != null) {
-            val retryIn = nextRuEntryRenewalAt - SystemClock.elapsedRealtime()
+        val expiresIn = (expiresAt - entryRouteNowMillis()).coerceAtLeast(0L)
+        val renewable = credential?.leaseGeneration != null && credential.publicKeyId != null
+        val elapsedNow = SystemClock.elapsedRealtime()
+        val delayMillis = if (renewable) {
+            val retryIn = nextRuEntryRenewalAt - elapsedNow
             minOf(expiresIn, maxOf(0L, expiresIn - RU_ENTRY_RENEW_BEFORE_MS, retryIn))
         } else expiresIn
-        delayedTaskScheduler.schedule(entryRouteExpiryOwner, delayMillis) {
+        fun checkAuthorization(fromAlarm: Boolean) {
             backgroundScope.launch {
-                if (connectionOrchestrator.snapshot().owner == owner) checkEntryRouteAuthorization()
+                if (isCurrentService() && connectionOrchestrator.snapshot().owner == owner && ruRoute === route) {
+                    checkEntryRouteAuthorization(fromAlarm)
+                }
             }
+        }
+        delayedTaskScheduler.schedule(entryRouteExpiryOwner, delayMillis) { checkAuthorization(fromAlarm = false) }
+        val earlyRenewalDelay = expiresIn - RU_ENTRY_RENEW_WAKEUP_BEFORE_MS
+        if (credential != null && renewable && earlyRenewalDelay > 0) {
+            ruEntryRenewalAlarm.schedule(owner, credential, elapsedNow + earlyRenewalDelay) {
+                checkAuthorization(fromAlarm = true)
+            }
+        } else {
+            ruEntryRenewalAlarm.cancel()
         }
     }
 
-    private suspend fun checkEntryRouteAuthorization() {
+    private fun cancelEntryRouteExpiry() {
+        delayedTaskScheduler.cancel(entryRouteExpiryOwner)
+        ruEntryRenewalAlarm.cancel()
+    }
+
+    private suspend fun checkEntryRouteAuthorization(fromAlarm: Boolean = false) {
         if (!canMaintainUnderlay() || currentRuntimeMode != VpnRuntimeMode.ACCOUNT || tunnel == null) return
         val active = connectionOrchestrator.snapshot()
         val settings = active.activeSettings ?: return
         val session = ruRoute
         if (session != null) {
             val latest = settingsStore.load()
-            val expiresIn = session.credential.expiresAtEpochMillis - System.currentTimeMillis()
+            val expiresIn = session.credential.expiresAtEpochMillis - entryRouteNowMillis()
+            val renewBefore = if (fromAlarm) RU_ENTRY_RENEW_WAKEUP_BEFORE_MS else RU_ENTRY_RENEW_BEFORE_MS
             if (expiresIn <= 0L ||
                 !latest.advancedSettings.ruRelayEnabled || !runtimeAccountUnchanged(settings, latest)
             ) {
                 endRuAuthorization(session, active.owner)
-            } else if (active.owner != null && expiresIn <= RU_ENTRY_RENEW_BEFORE_MS &&
+            } else if (active.owner != null && expiresIn <= renewBefore &&
                 session.credential.publicKeyId != null && session.credential.leaseGeneration != null
             ) renewRuAuthorization(session, active.owner, settings)
             return
         }
-        if (settings.profile.entryRouteExpiresAt?.let { it <= System.currentTimeMillis() } == true) {
+        if (settings.profile.entryRouteExpiresAt?.let { it <= entryRouteNowMillis() } == true) {
             notificationHandler.post {
                 if (isCurrentService() && connectionOrchestrator.snapshot().owner == active.owner &&
                     currentState == VpnConnectionState.CONNECTED && ruRoute == null &&
@@ -3559,7 +3689,7 @@ class AppVpnService : VpnService() {
         }
         connectionOrchestrator.withLifecycleLock {
             if (!admitted() || currentRuntimeUnderlay()?.signature != network.signature) return@withLifecycleLock
-            if (renewed.expiresAtEpochMillis <= System.currentTimeMillis()) {
+            if (renewed.expiresAtEpochMillis <= entryRouteNowMillis()) {
                 failStart(repository, "ru_wireguard_authorization_revoked", retryBlockedTunnel = false)
                 return@withLifecycleLock
             }
@@ -3627,11 +3757,12 @@ class AppVpnService : VpnService() {
             ) return@withLifecycleLock
             val baseline = activeSettings ?: return@withLifecycleLock
             val latest = settingsStore.load()
-            val expired = session.credential.expiresAtEpochMillis <= System.currentTimeMillis()
+            val expired = session.credential.expiresAtEpochMillis <= entryRouteNowMillis()
             val canRequestNewLease = latest.advancedSettings.ruRelayEnabled && runtimeAccountUnchanged(baseline, latest)
-            if (expired && owner != null && canRequestNewLease && underlyingNetworkSource.currentSnapshot() != null) {
+            if (expired && owner != null && canRequestNewLease) {
                 connectionOrchestrator.stopCore()
                 broadcastState(VpnConnectionState.CONNECTING, "ru_entry_credential_expired")
+                // Fresh startup waits for a validated underlay without reusing the expired peer.
                 restartVpn(VpnPreparationStrategy.FreshOnly)
             } else if (expired || !canRequestNewLease) {
                 failStart(SettingsRepository(this), "ru_wireguard_authorization_revoked", retryBlockedTunnel = false)
@@ -3641,7 +3772,7 @@ class AppVpnService : VpnService() {
 
     private fun stopConnectedSidecars(owner: RuntimeOwner?) {
         delayedTaskScheduler.cancel(temporaryLeaseExpiryOwner)
-        delayedTaskScheduler.cancel(entryRouteExpiryOwner)
+        cancelEntryRouteExpiry()
         cancelReboundEntryCheck()
         delayedTaskScheduler.cancel(underlayRebindOwner)
         if (currentRuntimeMode == VpnRuntimeMode.AUTH_TEMP) {
@@ -3799,6 +3930,7 @@ class AppVpnService : VpnService() {
         private const val BACKGROUND_ENDPOINT_WARMUP_DELAY_MS = 18_000L
         private const val NETWORK_CHANGE_DEBOUNCE_MS = 2_500L
         private const val UNDERLAY_OUTAGE_GRACE_MS = 30_000L
+        private const val RU_ENTRY_RENEW_WAKEUP_BEFORE_MS = 90 * 60_000L
         private const val RU_ENTRY_RENEW_BEFORE_MS = 30 * 60_000L
         private const val RU_ENTRY_RENEW_RETRY_MS = 5 * 60_000L
         private const val REBIND_RETRY_MS = 1_000L
@@ -3875,5 +4007,55 @@ class AppVpnService : VpnService() {
         fun applySettingsIntent(context: Context): Intent = Intent(context, AppVpnService::class.java).apply {
             action = ACTION_APPLY_SETTINGS
         }
+    }
+}
+
+private class RuEntryRenewalAlarm(private val context: Context) {
+    private data class Registration(
+        val owner: RuntimeOwner,
+        val credential: RuEntryCredential,
+        val operation: PendingIntent,
+        val receiver: BroadcastReceiver,
+    )
+
+    private var registration: Registration? = null
+
+    @Synchronized
+    fun schedule(owner: RuntimeOwner, credential: RuEntryCredential, triggerAt: Long, onDue: () -> Unit) {
+        if (registration?.let { it.owner == owner && it.credential == credential } == true) return
+        cancel()
+        val manager = context.getSystemService(AlarmManager::class.java) ?: return
+        val action = "${context.packageName}.RU_ENTRY_RENEW.${UUID.randomUUID()}"
+        val operation = PendingIntent.getBroadcast(
+            context, 0, Intent(action).setPackage(context.packageName), PendingIntent.FLAG_IMMUTABLE,
+        )
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action != action) return
+                synchronized(this@RuEntryRenewalAlarm) {
+                    if (registration?.receiver !== this) return
+                    cancel()
+                }
+                onDue()
+            }
+        }
+        runCatching {
+            ContextCompat.registerReceiver(context, receiver, IntentFilter(action), ContextCompat.RECEIVER_NOT_EXPORTED)
+            registration = Registration(owner, credential, operation, receiver)
+            manager.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, operation)
+        }.onFailure { error ->
+            cancel()
+            operation.cancel()
+            SafeLog.w("AppVpnService", "Could not schedule RU entry renewal alarm", error)
+        }
+    }
+
+    @Synchronized
+    fun cancel() {
+        val active = registration ?: return
+        registration = null
+        runCatching { context.getSystemService(AlarmManager::class.java)?.cancel(active.operation) }
+        active.operation.cancel()
+        runCatching { context.unregisterReceiver(active.receiver) }
     }
 }

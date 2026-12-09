@@ -3,11 +3,13 @@ package com.noki.vpn.vpn
 import com.noki.vpn.data.EndpointRankingPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowConnectivityManager
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -102,6 +104,121 @@ class AndroidUnderlyingNetworkSourceTest {
             shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(25))
             assertEquals(1, observations)
         } finally { monitor.stop() }
+    }
+
+    @Test
+    fun `Android UID blocking selects an unblocked alternative and publishes unblock`() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val connectivity = shadowOf(context.getSystemService(android.net.ConnectivityManager::class.java))
+        connectivity.clearAllNetworks()
+        val wifi = physicalNetwork(connectivity, 101, wifi = true, validated = true)
+        val cellular = physicalNetwork(connectivity, 102, wifi = false, validated = false)
+        val source = AndroidUnderlyingNetworkSource(context)
+        val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        val monitor = VpnNetworkMonitor.android(context, source, HandlerDelayedTaskScheduler(handler), 25L)
+        val emitted = mutableListOf<UnderlyingNetworkObservation<UnderlyingNetworkSnapshot>>()
+        fun dispatch() = shadowOf(handler.looper).idleFor(java.time.Duration.ofMillis(25))
+
+        monitor.start(onObservation = emitted::add)
+        try {
+            val callback = connectivity.networkCallbacks.single()
+            callback.onAvailable(wifi)
+            callback.onAvailable(cellular)
+            dispatch()
+            assertEquals(wifi, emitted.single().candidate?.network)
+
+            callback.onBlockedStatusChanged(wifi, true)
+            assertEquals(1, emitted.size)
+            dispatch()
+            assertEquals(UnderlyingNetworkAvailability.Unvalidated, emitted.last().availability)
+            assertEquals(cellular, emitted.last().candidate?.network)
+
+            callback.onBlockedStatusChanged(cellular, true)
+            dispatch()
+            assertEquals(UnderlyingNetworkAvailability.Blocked, emitted.last().availability)
+            assertNull(emitted.last().candidate)
+            assertNull(source.currentSnapshot())
+
+            callback.onBlockedStatusChanged(wifi, false)
+            dispatch()
+            assertEquals(wifi, emitted.last().candidate?.network)
+            assertEquals(UnderlyingNetworkAvailability.Validated, emitted.last().availability)
+        } finally { monitor.stop() }
+    }
+
+    @Test
+    fun `a current registration can clear a block retained across registration changes`() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val connectivity = shadowOf(context.getSystemService(android.net.ConnectivityManager::class.java))
+        connectivity.clearAllNetworks()
+        val wifi = physicalNetwork(connectivity, 101, wifi = true, validated = true)
+        val source = AndroidUnderlyingNetworkSource(context)
+        val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        val monitor = VpnNetworkMonitor.android(context, source, HandlerDelayedTaskScheduler(handler), 25L)
+        val emitted = mutableListOf<UnderlyingNetworkObservation<UnderlyingNetworkSnapshot>>()
+        fun dispatch() = shadowOf(handler.looper).idleFor(java.time.Duration.ofMillis(25))
+
+        monitor.start { }
+        val old = connectivity.networkCallbacks.single()
+        old.onAvailable(wifi)
+        old.onBlockedStatusChanged(wifi, true)
+        dispatch()
+        monitor.start(onObservation = emitted::add)
+        try {
+            val current = connectivity.networkCallbacks.single()
+            current.onAvailable(wifi)
+            old.onBlockedStatusChanged(wifi, false)
+            dispatch()
+            assertEquals(UnderlyingNetworkAvailability.Blocked, emitted.single().availability)
+            assertNull(source.currentSnapshot())
+
+            current.onBlockedStatusChanged(wifi, false)
+            dispatch()
+            assertEquals(UnderlyingNetworkAvailability.Validated, emitted.last().availability)
+            assertEquals(wifi, source.currentSnapshot()?.network)
+
+            current.onBlockedStatusChanged(wifi, true)
+            dispatch()
+            assertEquals(UnderlyingNetworkAvailability.Blocked, emitted.last().availability)
+
+            current.onLost(wifi)
+            // ConnectivityManager may still return metadata while the loss callback is being delivered.
+            current.onBlockedStatusChanged(wifi, true)
+            dispatch()
+            assertEquals(UnderlyingNetworkAvailability.Validated, emitted.last().availability)
+            assertEquals(wifi, source.currentSnapshot()?.network)
+
+            // A network that disappeared while the callback was stopped cannot leave a block on a reused handle.
+            current.onAvailable(wifi)
+            current.onBlockedStatusChanged(wifi, true)
+            monitor.stop()
+            connectivity.removeNetwork(wifi)
+            assertNull(source.currentSnapshot())
+            val replacement = physicalNetwork(connectivity, 101, wifi = true, validated = true)
+            assertEquals(replacement, source.currentSnapshot()?.network)
+        } finally { monitor.stop() }
+    }
+
+    private fun physicalNetwork(
+        connectivity: ShadowConnectivityManager,
+        id: Int,
+        wifi: Boolean,
+        validated: Boolean,
+    ): android.net.Network {
+        val network = org.robolectric.shadows.ShadowNetwork.newInstance(id)
+        val info = org.robolectric.shadows.ShadowNetworkInfo.newInstance(android.net.NetworkInfo.DetailedState.CONNECTED,
+            if (wifi) android.net.ConnectivityManager.TYPE_WIFI else android.net.ConnectivityManager.TYPE_MOBILE,
+            0, true, true)
+        val capabilities = org.robolectric.shadows.ShadowNetworkCapabilities.newInstance()
+        shadowOf(capabilities).apply {
+            addTransportType(if (wifi) android.net.NetworkCapabilities.TRANSPORT_WIFI else android.net.NetworkCapabilities.TRANSPORT_CELLULAR)
+            addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED)
+            if (validated) addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        }
+        connectivity.addNetwork(network, info)
+        connectivity.setNetworkCapabilities(network, capabilities)
+        return network
     }
 
     @Test

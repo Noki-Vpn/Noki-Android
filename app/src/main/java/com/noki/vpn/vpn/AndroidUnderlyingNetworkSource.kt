@@ -13,6 +13,30 @@ internal class AndroidUnderlyingNetworkSource(
     context: Context,
 ) {
     private val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    private val trackedNetworks = mutableSetOf<Network>()
+    private val uidBlockedNetworks = mutableSetOf<Network>()
+
+    @Synchronized
+    fun trackNetwork(network: Network) {
+        trackedNetworks.add(network)
+    }
+
+    @Synchronized
+    fun untrackNetwork(network: Network) {
+        trackedNetworks.remove(network)
+        uidBlockedNetworks.remove(network)
+    }
+
+    @Synchronized
+    fun clearTrackedNetworks() {
+        trackedNetworks.clear()
+    }
+
+    @Synchronized
+    fun updateBlockedStatus(network: Network, blocked: Boolean): Boolean {
+        if (network !in trackedNetworks) return false
+        return if (blocked) uidBlockedNetworks.add(network) else uidBlockedNetworks.remove(network)
+    }
 
     fun currentSnapshot(): UnderlyingNetworkSnapshot? {
         val observation = currentObservation()
@@ -25,9 +49,16 @@ internal class AndroidUnderlyingNetworkSource(
         val connectivityManager = manager
             ?: return UnderlyingNetworkObservation(UnderlyingNetworkAvailability.None)
         val activeNetwork = connectivityManager.activeNetwork
+        val networks = connectivityManager.allNetworks.toSet()
+        // A core replacement restarts the callback. Keep the last confirmed block for a network that is still present.
+        val blockedNetworks = synchronized(this) {
+            uidBlockedNetworks.removeAll { it !in networks && it !in trackedNetworks }
+            uidBlockedNetworks.toSet()
+        }
         val selection = UnderlyingNetworkPolicy.observe(
-            connectivityManager.allNetworks.mapNotNull { network ->
-                connectivityManager.toCandidate(network, isActive = network == activeNetwork)
+            networks.mapNotNull { network ->
+                connectivityManager.toCandidate(network, isActive = network == activeNetwork,
+                    isBlockedForUid = network in blockedNetworks)
             },
         )
         val selected = selection.candidate
@@ -70,6 +101,7 @@ internal class AndroidUnderlyingNetworkSource(
     private fun ConnectivityManager.toCandidate(
         network: Network,
         isActive: Boolean,
+        isBlockedForUid: Boolean,
     ): UnderlyingNetworkCandidate<Network>? {
         val capabilities = getNetworkCapabilities(network) ?: return null
         if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return null
@@ -88,6 +120,7 @@ internal class AndroidUnderlyingNetworkSource(
                     capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED),
             ),
             isNotMetered = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED),
+            isBlockedForUid = isBlockedForUid,
         )
     }
 

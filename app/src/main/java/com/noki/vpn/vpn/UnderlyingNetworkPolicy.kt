@@ -10,12 +10,14 @@ data class UnderlyingNetworkCandidate<T>(
     val isValidated: Boolean,
     val isNotSuspended: Boolean,
     val isNotMetered: Boolean,
+    val isBlockedForUid: Boolean = false,
 )
 
 enum class UnderlyingNetworkAvailability {
     None,
     Unvalidated,
     Validated,
+    Blocked,
 }
 
 data class UnderlyingNetworkObservation<T>(
@@ -33,6 +35,7 @@ object UnderlyingNetworkPolicy {
             .sortedWith(candidateComparator())
             .firstOrNull()
             ?: return UnderlyingNetworkObservation(UnderlyingNetworkAvailability.None)
+        if (candidate.isBlockedForUid) return UnderlyingNetworkObservation(UnderlyingNetworkAvailability.Blocked)
         return UnderlyingNetworkObservation(
             availability = if (candidate.isValidated) {
                 UnderlyingNetworkAvailability.Validated
@@ -51,7 +54,8 @@ object UnderlyingNetworkPolicy {
     }
 
     private fun <T> candidateComparator(): Comparator<UnderlyingNetworkCandidate<T>> =
-        compareByDescending<UnderlyingNetworkCandidate<T>> { it.isValidated }
+        compareBy<UnderlyingNetworkCandidate<T>> { it.isBlockedForUid }
+            .thenByDescending { it.isValidated }
             .thenByDescending { it.isActive }
             .thenBy { candidate ->
                 when (candidate.kind) {

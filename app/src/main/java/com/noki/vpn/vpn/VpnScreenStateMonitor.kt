@@ -10,28 +10,32 @@ internal class VpnScreenStateMonitor(
     private val context: Context,
     private val onUserPresent: () -> Unit = {},
     private val onScreenStateChanged: (Boolean) -> Unit,
+    private val onDeviceIdleExit: () -> Unit = {},
 ) {
+    private val powerManager = context.getSystemService(Context.POWER_SERVICE) as PowerManager
     private var registered = false
     private var screenOn = false
+    private var deviceIdle = false
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
+            if (!registered) return
             when (intent?.action) {
                 Intent.ACTION_SCREEN_ON -> updateScreenState(true)
                 Intent.ACTION_USER_PRESENT -> {
                     if (screenOn) onUserPresent() else updateScreenState(true)
                 }
                 Intent.ACTION_SCREEN_OFF -> updateScreenState(false)
-                PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED -> updateScreenState(isInteractive())
+                PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED -> updateDeviceIdleState()
             }
         }
     }
 
-    fun isInteractive(): Boolean =
-        (context.getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive
+    fun isInteractive(): Boolean = powerManager.isInteractive
 
     fun start() {
         if (registered) return
         screenOn = isInteractive()
+        deviceIdle = powerManager.isDeviceIdleMode
         context.registerReceiver(
             receiver,
             IntentFilter().apply {
@@ -42,6 +46,14 @@ internal class VpnScreenStateMonitor(
             },
         )
         registered = true
+    }
+
+    private fun updateDeviceIdleState() {
+        val idle = powerManager.isDeviceIdleMode
+        val exitedIdle = deviceIdle && !idle
+        deviceIdle = idle
+        updateScreenState(isInteractive())
+        if (exitedIdle) onDeviceIdleExit()
     }
 
     private fun updateScreenState(next: Boolean) {

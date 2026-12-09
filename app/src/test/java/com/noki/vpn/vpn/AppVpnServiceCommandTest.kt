@@ -631,13 +631,129 @@ class AppVpnServiceCommandTest {
     }
 
     @Test
-    fun ruLocalCredentialExpiryFailsClosedWithoutAPoll() = runBlocking {
-        val fixture = Fixture(this)
+    fun expiredRuEntryWaitsForNetworkAndRetriesWithoutUsingTheExpiredPeer() = runBlocking {
+        val fixture = Fixture(this, probeFallback = true, workingEndpoint = "tcp1")
+        fixture.setNetworkAvailability(UnderlyingNetworkAvailability.Validated)
+        fixture.startPrepared(EndpointSelectionMode.MANUAL)
+        fixture.setNetworkAvailability(UnderlyingNetworkAvailability.None)
         fixture.useRuSession(ruSession(System.currentTimeMillis() - 1L))
-        fixture.checkRuStatus()
-        assertEquals(VpnConnectionState.FAILED, fixture.orchestrator.currentState())
-        assertNull(fixture.ruSession())
-        assertEquals(1, fixture.runtimeStops)
+        fixture.prepareRuDeviceKey()
+        fixture.respondToRuRenewal(403)
+        try {
+            fixture.checkRuStatus()
+            fixture.orchestrator.activeTransitionJob()?.join()
+            assertFalse(fixture.runtimeRunning)
+            assertFalse(shadowOf(fixture.service).isStoppedBySelf)
+            assertNotNull(fixture.pendingNetworkRecovery())
+            assertEquals(0, fixture.ruBackendCalls)
+
+            fixture.observeNetwork(UnderlyingNetworkAvailability.Validated)
+            fixture.orchestrator.activeTransitionJob()?.join()
+            fixture.observeNetwork(UnderlyingNetworkAvailability.Validated)
+            assertEquals(1, fixture.ruBackendCalls)
+            assertNull(fixture.pendingNetworkRecovery())
+            assertEquals(VpnConnectionState.FAILED, fixture.orchestrator.currentState())
+        } finally { fixture.stop(1); fixture.orchestrator.activeTransitionJob()?.join() }
+    }
+
+    @Test
+    fun stickyRuRestartRetriesTemporaryServiceFailureAndStopsOnAuthorizationRefusal() = runBlocking {
+        val fixture = Fixture(this)
+        fixture.enableRuStartup()
+        fixture.useTemporaryPreparation()
+        fixture.prepareRuDeviceKey()
+        fixture.respondToRuRenewal(503, 403)
+        fixture.setNetworkAvailability(UnderlyingNetworkAvailability.Validated)
+        fixture.orchestrator.updateState(VpnConnectionState.DISCONNECTED)
+        fixture.orchestrator.replaceTunnel(null)
+        SettingsRepository(fixture.service).setVpnRunRequested(true)
+        try {
+            assertEquals(android.app.Service.START_STICKY, fixture.service.onStartCommand(null, 0, 1))
+            fixture.orchestrator.activeTransitionJob()?.join()
+            assertEquals(1, fixture.ruBackendCalls)
+            assertEquals(1, fixture.recoveryAttempt())
+            assertFalse(shadowOf(fixture.service).isStoppedBySelf)
+
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(15))
+            fixture.orchestrator.activeTransitionJob()?.join()
+            assertEquals(2, fixture.ruBackendCalls)
+            assertEquals(0, fixture.recoveryAttempt())
+            assertEquals(VpnConnectionState.FAILED, fixture.orchestrator.currentState())
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMinutes(10))
+            assertEquals(2, fixture.ruBackendCalls)
+        } finally { fixture.stop(2); fixture.orchestrator.activeTransitionJob()?.join() }
+    }
+
+    @Test
+    fun renewableRuEntryArmsOneEarlyWakeupAndStopCancelsIt() = runBlocking {
+        val fixture = Fixture(this, probeFallback = true, workingEndpoint = "tcp1")
+        fixture.setNetworkAvailability(UnderlyingNetworkAvailability.Validated)
+        fixture.startPrepared(EndpointSelectionMode.MANUAL)
+        fixture.useRuSession(ruSession(System.currentTimeMillis() + 7_200_000L))
+        val alarms = ruRenewalAlarms(fixture)
+        val owner = checkNotNull(fixture.orchestrator.snapshot().owner)
+        try {
+            fixture.invoke("scheduleEntryRouteExpiry", owner, fixture.savedSettings())
+            val alarm = requireArmedRuAlarm(alarms)
+            fixture.invoke("scheduleEntryRouteExpiry", owner, fixture.savedSettings())
+            assertTrue(alarm === alarms.scheduledAlarms.single())
+            assertEquals(android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP, alarm.getType())
+            assertTrue(alarm.isAllowWhileIdle())
+            assertEquals(0L, alarm.getIntervalMs())
+            val untilWakeup = alarm.getTriggerAtMs() - android.os.SystemClock.elapsedRealtime()
+            assertTrue(untilWakeup in 1_790_000L..1_800_000L)
+        } finally { fixture.stop(1); fixture.orchestrator.activeTransitionJob()?.join() }
+        assertTrue(alarms.scheduledAlarms.isEmpty())
+    }
+
+    @Test
+    fun earlyRuWakeupRenewsBeforeTheOrdinaryHandlerAndDoesNotScheduleAnotherWakeupOnFailure() = runBlocking {
+        val fixture = Fixture(this, probeFallback = true, workingEndpoint = "tcp1")
+        fixture.setNetworkAvailability(UnderlyingNetworkAvailability.Validated)
+        fixture.startPrepared(EndpointSelectionMode.MANUAL)
+        val wallAtStart = System.currentTimeMillis()
+        val elapsedAtStart = android.os.SystemClock.elapsedRealtime()
+        val wallNow = { wallAtStart + android.os.SystemClock.elapsedRealtime() - elapsedAtStart }
+        fixture.set("entryRouteNowMillis", wallNow)
+        val expiresAt = wallAtStart + 7_200_000L
+        fixture.useRuSession(ruSession(expiresAt))
+        fixture.respondToRuRenewal(503)
+        val alarms = ruRenewalAlarms(fixture)
+        val owner = checkNotNull(fixture.orchestrator.snapshot().owner)
+        try {
+            fixture.invoke("scheduleEntryRouteExpiry", owner, fixture.savedSettings())
+            val alarm = requireArmedRuAlarm(alarms)
+            val main = shadowOf(Looper.getMainLooper())
+            main.idleFor(java.time.Duration.ofMinutes(30))
+            assertEquals(0, fixture.ruBackendCalls)
+            assertEquals(5_400_000L, expiresAt - wallNow())
+            alarms.fireAlarm(alarm)
+            main.idle()
+            @Suppress("DEPRECATION")
+            val operation = alarm.operation
+            assertTrue("the renewal receiver must consume its one-shot token", shadowOf(operation).isCanceled)
+            kotlinx.coroutines.withTimeout(5_000) {
+                while (fixture.ruBackendCalls == 0) yield()
+            }
+            assertEquals(1, fixture.ruBackendCalls)
+            assertEquals(VpnConnectionState.CONNECTED, fixture.orchestrator.currentState())
+            assertTrue(alarms.scheduledAlarms.isEmpty())
+        } finally { fixture.stop(1); fixture.orchestrator.activeTransitionJob()?.join() }
+    }
+
+    private fun ruRenewalAlarms(fixture: Fixture): org.robolectric.shadows.ShadowAlarmManager {
+        val application = org.robolectric.RuntimeEnvironment.getApplication()
+        shadowOf(application).grantPermissions("${application.packageName}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
+        return shadowOf(checkNotNull(fixture.service.getSystemService(android.app.AlarmManager::class.java)))
+    }
+
+    private fun requireArmedRuAlarm(
+        alarms: org.robolectric.shadows.ShadowAlarmManager,
+    ): org.robolectric.shadows.ShadowAlarmManager.ScheduledAlarm {
+        val scheduled = alarms.scheduledAlarms
+        val armFailure = org.robolectric.shadows.ShadowLog.getLogsForTag("AppVpnService").lastOrNull()?.msg
+        assertEquals(armFailure, 1, scheduled.size)
+        return scheduled.single()
     }
 
     @Test
@@ -647,14 +763,7 @@ class AppVpnServiceCommandTest {
         fixture.enableKillSwitch()
         fixture.startPrepared(EndpointSelectionMode.MANUAL)
         fixture.useRuSession(ruSession(System.currentTimeMillis() - 1L))
-        com.noki.vpn.data.WireGuardKeyStore(
-            file = java.io.File(fixture.service.noBackupFilesDir, "ru-wireguard-device-key-v1.bin"),
-            wrappingKey = { SecretKeySpec(ByteArray(32) { 1 }, "AES") },
-            deleteWrappingKey = {},
-            generate = {
-                com.noki.vpn.data.WireGuardKeyPair(ByteArray(32) { if (it == 31) 64 else 8 }, ByteArray(32) { 3 })
-            },
-        ).getOrCreate()
+        fixture.prepareRuDeviceKey()
         fixture.respondToRuRenewal(403)
         val tunnel = fixture.orchestrator.currentTunnel()
         try {
@@ -724,7 +833,7 @@ class AppVpnServiceCommandTest {
         }, cancel = { release.countDown() })
         try {
             fixture.setNetworkAvailability(UnderlyingNetworkAvailability.Validated, 102)
-            fixture.invoke("handleUnderlyingNetworkSnapshot", checkNotNull(underlay.currentSnapshot()))
+            fixture.invoke("handleUnderlyingNetworkSnapshot", checkNotNull(underlay.currentSnapshot()), false)
             kotlinx.coroutines.withTimeout(5_000L) { entered.await() }
             fixture.setNetworkAvailability(UnderlyingNetworkAvailability.Validated, 103)
             release.countDown()
@@ -1480,6 +1589,27 @@ class AppVpnServiceCommandTest {
     }
 
     @Test
+    fun networkHandoverChecksTheTunnelWithTheScreenLocked(): Unit = runBlocking {
+        val fixture = Fixture(this, probeFallback = true, workingEndpoint = "tcp1", realSidecars = true)
+        fixture.setNetworkAvailability(UnderlyingNetworkAvailability.Validated)
+        fixture.startPrepared(EndpointSelectionMode.MANUAL)
+        val keyguard = checkNotNull(fixture.service.getSystemService(android.app.KeyguardManager::class.java))
+        shadowOf(keyguard).setIsDeviceLocked(true)
+        val tunnel = fixture.orchestrator.currentTunnel()
+        fixture.watchdogProbes.clear()
+        try {
+            fixture.invoke("handleScreenStateChanged", false)
+            fixture.observeNetwork(UnderlyingNetworkAvailability.Validated, networkId = 102)
+            kotlinx.coroutines.withTimeout(5_000L) { while (fixture.runtimeRebinds == 0) yield() }
+            fixture.orchestrator.withLifecycleLock { }
+            fixture.awaitWakeProbe()
+            assertEquals(listOf(true), fixture.watchdogProbes)
+            assertEquals(tunnel, fixture.orchestrator.currentTunnel())
+            assertEquals(1, fixture.startedEndpoints.size)
+        } finally { fixture.stop(1); fixture.orchestrator.activeTransitionJob()?.join() }
+    }
+
+    @Test
     fun failedWakeConfirmsAfterTwoSecondsAndRecoversTheSelectedServer(): Unit = runBlocking {
         val fixture = Fixture(this, probeFallback = true, workingEndpoint = "tcp1", realSidecars = true)
         fixture.setNetworkAvailability(UnderlyingNetworkAvailability.Validated)
@@ -1512,13 +1642,14 @@ class AppVpnServiceCommandTest {
             assertEquals(stops, fixture.runtimeStops)
             shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(1))
             fixture.awaitWakeProbe()
-            assertEquals("confirmation must bypass the 120s healthy throttle", 2, fixture.watchdogProbes.size)
+            assertEquals("confirmation must bypass the 120s healthy throttle", 2, fixture.watchdogProbes.count { it })
+            fixture.orchestrator.withLifecycleLock { }
             fixture.orchestrator.activeTransitionJob()?.join()
             assertEquals(listOf(selectedNode), fixture.preparationSettings.map { it.userProfile.selectedNodeId })
             assertTrue(fixture.preparationSettings.all {
                 it.userProfile.serverSelectionMode == com.noki.vpn.data.ServerSelectionMode.SERVER
             })
-            assertEquals(starts, fixture.startedEndpoints)
+            assertEquals(starts + "tcp1", fixture.startedEndpoints)
             assertEquals(selectedNode, fixture.savedSettings().userProfile.selectedNodeId)
             assertEquals(VpnConnectionState.FAILED, fixture.orchestrator.currentState())
         } finally { fixture.stop(1); fixture.orchestrator.activeTransitionJob()?.join() }
@@ -2128,6 +2259,66 @@ class AppVpnServiceCommandTest {
     }
 
     @Test
+    fun failedSocketHandoverRestartsTheCoreOnTheSameTunnel(): Unit = runBlocking {
+        val fixture = Fixture(this, probeFallback = true, workingEndpoint = "tcp1", realSidecars = true)
+        fixture.setNetworkAvailability(UnderlyingNetworkAvailability.Validated)
+        fixture.startPrepared(EndpointSelectionMode.MANUAL, freshRecovery = true)
+        val before = fixture.orchestrator.snapshot()
+        val tunnel = fixture.orchestrator.currentTunnel()
+        fixture.runtimeRebindSucceeds = false
+        try {
+            fixture.observeNetwork(UnderlyingNetworkAvailability.Validated, networkId = 102)
+            for (attempt in 1..3) {
+                kotlinx.coroutines.withTimeout(5_000L) { while (fixture.runtimeRebinds < attempt) yield() }
+                fixture.orchestrator.withLifecycleLock { }
+                shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
+            }
+            fixture.orchestrator.activeTransitionJob()?.join()
+            assertEquals(VpnConnectionState.CONNECTED, fixture.orchestrator.currentState())
+            assertEquals(tunnel, fixture.orchestrator.currentTunnel())
+            assertEquals(listOf("tcp1", "tcp1"), fixture.startedEndpoints)
+            assertEquals(before.activeSettings?.profile, fixture.orchestrator.currentSettings()?.profile)
+            assertEquals("102", fixture.orchestrator.currentUnderlay()?.network?.toString())
+            assertTrue(fixture.preparationSettings.isEmpty())
+        } finally { fixture.stop(1); fixture.orchestrator.activeTransitionJob()?.join() }
+    }
+
+    @Test
+    fun unblockedNetworkVerifiesTheExistingTunnelWhileLocked(): Unit = runBlocking {
+        val fixture = Fixture(this, probeFallback = true, workingEndpoint = "tcp1", realSidecars = true)
+        fixture.setNetworkAvailability(UnderlyingNetworkAvailability.Validated)
+        fixture.startPrepared(EndpointSelectionMode.MANUAL)
+        val keyguard = checkNotNull(fixture.service.getSystemService(android.app.KeyguardManager::class.java))
+        shadowOf(keyguard).setIsDeviceLocked(true)
+        val source = fixture.networkSource
+        val network = checkNotNull(source.currentSnapshot()?.network)
+        val tunnel = checkNotNull(fixture.orchestrator.currentTunnel())
+        fixture.watchdogProbes.clear()
+        try {
+            fixture.invoke("handleScreenStateChanged", false)
+            source.trackNetwork(network)
+            assertTrue(source.updateBlockedStatus(network, true))
+            assertEquals(UnderlyingNetworkAvailability.Blocked, source.currentObservation().availability)
+            fixture.refreshNetworkMonitor()
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(35))
+            kotlinx.coroutines.withTimeout(5_000L) {
+                while (fixture.orchestrator.currentState() != VpnConnectionState.CONNECTING) yield()
+            }
+            assertTrue(fixture.watchdogProbes.isEmpty())
+            assertEquals(tunnel, fixture.orchestrator.currentTunnel())
+
+            assertTrue(source.updateBlockedStatus(network, false))
+            fixture.refreshNetworkMonitor()
+            kotlinx.coroutines.withTimeout(5_000L) {
+                while (fixture.orchestrator.currentState() != VpnConnectionState.CONNECTED) yield()
+            }
+            assertEquals(listOf(true), fixture.watchdogProbes)
+            assertEquals(0, fixture.runtimeRebinds)
+            assertEquals(tunnel, fixture.orchestrator.currentTunnel())
+        } finally { fixture.stop(1); fixture.orchestrator.activeTransitionJob()?.join() }
+    }
+
+    @Test
     fun healthyReplacementReportsConnectingUntilReadinessIsProven() = runBlocking {
         val fixture = Fixture(this, probeFallback = true, workingEndpoint = "tcp1")
         fixture.startPrepared()
@@ -2209,7 +2400,7 @@ class AppVpnServiceCommandTest {
         val admission = scope.launch { awaitCancellation() }
         YoutubeConnection::class.java.getDeclaredField("job").apply { isAccessible = true }.set(remote, admission)
         fixture.set("youtubeConnection\$delegate", lazyOf(remote))
-        fixture.set("screenStateMonitor", VpnScreenStateMonitor(fixture.service) { })
+        fixture.set("screenStateMonitor", VpnScreenStateMonitor(fixture.service, onScreenStateChanged = {}))
         fixture.set("destroyCleanupScope", scope)
         fixture.orchestrator.lifecycleMutex.lock()
         try {
@@ -2562,6 +2753,7 @@ class AppVpnServiceCommandTest {
         private val realSidecars: Boolean = false,
     ) {
         val service = Robolectric.buildService(AppVpnService::class.java).get()
+        val networkSource = AndroidUnderlyingNetworkSource(service)
         val startedEndpoints = mutableListOf<String>()
         val startedConfigs = mutableListOf<JSONObject>()
         val probeTimeouts = java.util.concurrent.CopyOnWriteArrayList<Long>()
@@ -2707,7 +2899,7 @@ class AppVpnServiceCommandTest {
             ))
             set("warmupController", VpnWarmupController<BackendVpnSession>(scheduler, 1L))
             set("statsCoordinator", VpnStatsCoordinator(SettingsRepository(service), scope, scheduler, { null }, { _, _ -> }))
-            set("underlyingNetworkSource", AndroidUnderlyingNetworkSource(service))
+            set("underlyingNetworkSource", networkSource)
             set("notificationFactory", VpnNotificationFactory(service, 1001))
             if (realSidecars) {
                 set("connectedAtMillis", System.currentTimeMillis())
@@ -2720,7 +2912,7 @@ class AppVpnServiceCommandTest {
             }
             set("settingsStore", store)
             set("networkMonitor", VpnNetworkMonitor(
-                source = { AndroidUnderlyingNetworkSource(service).currentObservation() },
+                source = networkSource::currentObservation,
                 scheduler = scheduler,
                 debounceMillis = 1L,
                 register = { null },
@@ -2757,7 +2949,7 @@ class AppVpnServiceCommandTest {
         fun recordNetworkRegistrations(onRegister: () -> Unit = {}): MutableList<() -> Unit> {
             val callbacks = mutableListOf<() -> Unit>()
             set("networkMonitor", VpnNetworkMonitor(
-                source = { AndroidUnderlyingNetworkSource(service).currentObservation() },
+                source = networkSource::currentObservation,
                 scheduler = scheduler, debounceMillis = 1L,
                 register = { callback ->
                     callbacks += { callback(null) }
@@ -2850,8 +3042,20 @@ class AppVpnServiceCommandTest {
         fun ruSession(): Any? = AppVpnService::class.java.getDeclaredField("ruRoute")
             .apply { isAccessible = true }.get(service)
 
-        fun respondToRuRenewal(status: Int) {
+        fun prepareRuDeviceKey() {
+            com.noki.vpn.data.WireGuardKeyStore(
+                file = java.io.File(service.noBackupFilesDir, "ru-wireguard-device-key-v1.bin"),
+                wrappingKey = { SecretKeySpec(ByteArray(32) { 1 }, "AES") },
+                deleteWrappingKey = {},
+                generate = {
+                    com.noki.vpn.data.WireGuardKeyPair(ByteArray(32) { if (it == 31) 64 else 8 }, ByteArray(32) { 3 })
+                },
+            ).getOrCreate()
+        }
+
+        fun respondToRuRenewal(vararg statuses: Int) {
             set("backendApi", BackendApiClient(OkHttpClient.Builder().addInterceptor { chain ->
+                val status = statuses[ruBackendCalls.coerceAtMost(statuses.lastIndex)]
                 ruBackendCalls++
                 Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
                     .code(status).message("Test failure")
@@ -2863,7 +3067,7 @@ class AppVpnServiceCommandTest {
         suspend fun checkRuStatus() = suspendCoroutineUninterceptedOrReturn<Unit> { continuation ->
             val method = AppVpnService::class.java.declaredMethods.single { it.name == "checkEntryRouteAuthorization" }
                 .apply { isAccessible = true }
-            val result = method.invoke(service, continuation)
+            val result = method.invoke(service, false, continuation)
             if (result === COROUTINE_SUSPENDED) COROUTINE_SUSPENDED else Unit
         }
 
@@ -2911,7 +3115,7 @@ class AppVpnServiceCommandTest {
 
         fun observeNetwork(availability: UnderlyingNetworkAvailability, networkId: Int = 101) {
             setNetworkAvailability(availability, networkId)
-            invoke("handleUnderlyingNetworkObservation", AndroidUnderlyingNetworkSource(service).currentObservation())
+            invoke("handleUnderlyingNetworkObservation", networkSource.currentObservation())
         }
 
         fun savedSettings(): StoredSettings = store.load()
@@ -2980,7 +3184,7 @@ class AppVpnServiceCommandTest {
                     .apply { isAccessible = true }.invoke(
                         service, SettingsRepository(service), settings, settings, settings,
                         EndpointRankingPolicy.NetworkKind.CELLULAR, orchestrator.currentTunnel(),
-                        orchestrator.beginTransition(), null, false, rollbackOnFailure, null, canActivate, continuation,
+                         orchestrator.beginTransition(), null, false, rollbackOnFailure, null, canActivate, false, continuation,
                     )
             } catch (error: java.lang.reflect.InvocationTargetException) {
                 throw error.targetException

@@ -30,9 +30,9 @@ import kotlin.coroutines.EmptyCoroutineContext
 internal class VpnCoreController(
     private val context: Context,
     private val protectSocket: ((Int) -> Boolean)? = null,
+    private val underlay: AndroidUnderlyingNetworkSource = AndroidUnderlyingNetworkSource(context),
     private val onStopRequested: () -> Unit = {},
 ) : VpnCoreRuntime {
-    private val underlay = AndroidUnderlyingNetworkSource(context)
     private val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     @Volatile private var server: CommandServer? = null
     private var ruDiagnosticLog: RuNativeDiagnosticLog? = null

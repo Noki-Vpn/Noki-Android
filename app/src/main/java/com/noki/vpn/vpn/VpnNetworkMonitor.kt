@@ -10,12 +10,29 @@ import java.util.IdentityHashMap
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
-internal class VpnNetworkMonitor(
+internal class VpnNetworkMonitor private constructor(
     private val source: () -> UnderlyingNetworkObservation<UnderlyingNetworkSnapshot>,
     private val scheduler: DelayedTaskScheduler,
     private val debounceMillis: Long,
-    private val register: (((Network?) -> Unit) -> AutoCloseable?),
+    private val trackedNetworks: AndroidUnderlyingNetworkSource?,
+    private val register: ((NetworkEvent) -> Unit) -> AutoCloseable?,
 ) {
+    constructor(
+        source: () -> UnderlyingNetworkObservation<UnderlyingNetworkSnapshot>,
+        scheduler: DelayedTaskScheduler,
+        debounceMillis: Long,
+        register: ((Network?) -> Unit) -> AutoCloseable?,
+    ) : this(source, scheduler, debounceMillis, null, { onEvent ->
+        register { lost -> onEvent(if (lost == null) NetworkEvent.Changed else NetworkEvent.Lost(lost)) }
+    })
+
+    private sealed interface NetworkEvent {
+        data object Changed : NetworkEvent
+        data class Available(val network: Network) : NetworkEvent
+        data class Lost(val network: Network) : NetworkEvent
+        data class Blocked(val network: Network, val blocked: Boolean) : NetworkEvent
+    }
+
     private val lifecycleLock = ReentrantLock()
     private val callbacksIdle = lifecycleLock.newCondition()
     private val debounceOwner = Any()
@@ -42,7 +59,7 @@ internal class VpnNetworkMonitor(
             validationRecheckAttempt = 0
             startedEpoch
         }
-        val newRegistration = register { lost -> scheduleSnapshot(epoch, lost, onNetworkLost) }
+        val newRegistration = register { event -> scheduleSnapshot(epoch, event, onNetworkLost) }
         val staleRegistration = lifecycleLock.withLock {
             if (isCurrent(epoch)) {
                 registration = newRegistration
@@ -61,37 +78,52 @@ internal class VpnNetworkMonitor(
             registration = null
             listener = null
             validationRecheckAttempt = 0
+            trackedNetworks?.clearTrackedNetworks()
+            scheduler.cancel(debounceOwner)
+            scheduler.cancel(validationRecheckOwner)
             currentRegistration
         }
         activeRegistration?.close()
-        scheduler.cancel(debounceOwner)
-        scheduler.cancel(validationRecheckOwner)
         awaitOtherCallbacks()
-        scheduler.cancel(debounceOwner)
-        scheduler.cancel(validationRecheckOwner)
     }
 
     fun refresh() {
-        val epoch = lifecycleLock.withLock { startedEpoch }
-        if (epoch == 0L) return
-        scheduler.cancel(debounceOwner)
-        scheduler.cancel(validationRecheckOwner)
+        val epoch = lifecycleLock.withLock {
+            if (startedEpoch == 0L) return
+            scheduler.cancel(debounceOwner)
+            scheduler.cancel(validationRecheckOwner)
+            startedEpoch
+        }
         emitCurrentObservation(epoch)
     }
 
-    private fun scheduleSnapshot(epoch: Long, lost: Network?, onNetworkLost: (Network) -> Unit) {
+    private fun scheduleSnapshot(epoch: Long, event: NetworkEvent, onNetworkLost: (Network) -> Unit) {
         if (!beginCallback(epoch)) return
         try {
             val shouldSchedule = lifecycleLock.withLock {
                 if (!isCurrent(epoch)) return@withLock false
-                validationRecheckAttempt = 0
-                true
+                when (event) {
+                    NetworkEvent.Changed -> true
+                    is NetworkEvent.Available -> {
+                        trackedNetworks?.trackNetwork(event.network)
+                        true
+                    }
+                    is NetworkEvent.Lost -> {
+                        trackedNetworks?.untrackNetwork(event.network)
+                        true
+                    }
+                    is NetworkEvent.Blocked -> trackedNetworks?.updateBlockedStatus(event.network, event.blocked) == true
+                }
             }
             if (!shouldSchedule) return
-            lost?.let(onNetworkLost)
-            scheduler.cancel(validationRecheckOwner)
-            scheduler.schedule(debounceOwner, debounceMillis) {
-                emitCurrentObservation(epoch)
+            if (event is NetworkEvent.Lost) onNetworkLost(event.network)
+            lifecycleLock.withLock {
+                if (!isCurrent(epoch)) return@withLock
+                validationRecheckAttempt = 0
+                scheduler.cancel(validationRecheckOwner)
+                scheduler.schedule(debounceOwner, debounceMillis) {
+                    emitCurrentObservation(epoch)
+                }
             }
         } finally {
             endCallback()
@@ -107,23 +139,17 @@ internal class VpnNetworkMonitor(
             } ?: return
             currentListener(observation)
 
-            val recheckDelayMillis = lifecycleLock.withLock {
-                if (!isCurrent(epoch)) return@withLock null
+            lifecycleLock.withLock {
+                if (!isCurrent(epoch)) return@withLock
                 if (observation.availability == UnderlyingNetworkAvailability.Unvalidated) {
-                    validationRecheckDelayMillis(validationRecheckAttempt).also {
-                        validationRecheckAttempt += 1
+                    val delay = validationRecheckDelayMillis(validationRecheckAttempt++)
+                    scheduler.schedule(validationRecheckOwner, delay) {
+                        emitCurrentObservation(epoch)
                     }
                 } else {
                     validationRecheckAttempt = 0
-                    null
+                    scheduler.cancel(validationRecheckOwner)
                 }
-            }
-            if (recheckDelayMillis != null) {
-                scheduler.schedule(validationRecheckOwner, recheckDelayMillis) {
-                    emitCurrentObservation(epoch)
-                }
-            } else {
-                scheduler.cancel(validationRecheckOwner)
             }
         } finally {
             endCallback()
@@ -183,25 +209,31 @@ internal class VpnNetworkMonitor(
                 source = source::currentObservation,
                 scheduler = scheduler,
                 debounceMillis = debounceMillis,
+                trackedNetworks = source,
                 register = { onChanged -> manager?.registerChangeCallback(onChanged) },
             )
         }
 
-        private fun ConnectivityManager.registerChangeCallback(onChanged: (Network?) -> Unit): AutoCloseable? {
+        private fun ConnectivityManager.registerChangeCallback(onChanged: (NetworkEvent) -> Unit): AutoCloseable? {
             val callback = object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) = onChanged(null)
+                override fun onAvailable(network: Network) = onChanged(NetworkEvent.Available(network))
 
-                override fun onLost(network: Network) = onChanged(network)
+                override fun onLost(network: Network) = onChanged(NetworkEvent.Lost(network))
 
-                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) = onChanged(null)
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) =
+                    onChanged(NetworkEvent.Changed)
 
                 override fun onCapabilitiesChanged(
                     network: Network,
                     networkCapabilities: NetworkCapabilities,
-                ) = onChanged(null)
+                ) = onChanged(NetworkEvent.Changed)
+
+                override fun onBlockedStatusChanged(network: Network, blocked: Boolean) =
+                    onChanged(NetworkEvent.Blocked(network, blocked))
             }
             val request = NetworkRequest.Builder()
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
                 .build()
             return runCatching {
                 registerNetworkCallback(request, callback)
