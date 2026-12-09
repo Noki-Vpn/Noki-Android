@@ -45,7 +45,7 @@ val googleWebClientId = providers.gradleProperty("noki.googleWebClientId")
     .get()
 val libboxAarFile = layout.projectDirectory.file("libs/libbox.aar")
 val libboxSourceFile = layout.projectDirectory.file("libs/libbox.SOURCE.zip")
-val libboxSourceSha256 = "843F687909DCE50AF88FB07A617ACA1BFECE99F38654FAA27343E494CEF32BB3"
+val libboxSourceSha256 = "1538524FCB32569A8C3BCB2DE6AC852F6663C1A420C9D033A620590A5F1A7B18"
 val geodataFile = layout.projectDirectory.file("src/main/assets/geodata.zip")
 val geodataSha256 = "1BED175676FE335D67B579BAD52DCE0E2C2F618F3C1AE86515D407FFAEEC43F5"
 val geositeLicenseFile = layout.projectDirectory.file("src/main/assets/licenses/geosite/LICENSE")

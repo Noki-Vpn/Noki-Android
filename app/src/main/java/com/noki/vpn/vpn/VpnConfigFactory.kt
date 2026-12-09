@@ -14,6 +14,7 @@ object VpnConfigFactory {
     private const val DNS_TAG = "noki-node-dns"
     private const val BOOTSTRAP_TAG = "bootstrap"
     private const val YOUTUBE_TAG = "youtube-ru"
+    private const val YOUTUBE_EGRESS_DNS_TAG = "youtube-egress-dns"
     private const val YOUTUBE_RULE = "geosite:youtube"
     private const val ENTRY_ROUTE_HOST = "entry-route.invalid"
     private const val ENTRY_ROUTE_PORT = 62101
@@ -138,6 +139,9 @@ object VpnConfigFactory {
                 ?: throw IllegalArgumentException("geosite_youtube_empty")
             rules.put(route(networkDomainMatch(youtube, "udp"), YOUTUBE_TAG).put("udp_timeout", "120s"))
             rules.put(route(networkDomainMatch(youtube, "tcp"), YOUTUBE_TAG))
+            dnsRules.put(JSONObject(youtube.toString()).put("action", "evaluate")
+                .put("server", YOUTUBE_EGRESS_DNS_TAG).put("timeout", "750ms").put("disable_cache", true))
+            dnsRules.put(JSONObject().put("action", "respond").put("match_response", true).put("response_rcode", "NOERROR"))
             dnsRules.put(JSONObject(youtube.toString()).put("server", DNS_TAG))
             youtubeConnection?.let { endpoints.put(youtubeEndpoint(it)) }
         }
@@ -160,6 +164,12 @@ object VpnConfigFactory {
             .put("server", dnsServers.first()).put("server_port", 53).put("detour", "proxy")
             .put("domain_resolver", resolver(BOOTSTRAP_TAG)))
         dns.put(bootstrapServer())
+        if (normalized.youtubeNoAdsEnabled) {
+            dns.put(JSONObject().put("type", "https").put("tag", YOUTUBE_EGRESS_DNS_TAG)
+                .put("server", "8.8.8.8").put("server_port", 443).put("path", "/dns-query")
+                .put("tls", JSONObject().put("enabled", true).put("server_name", "dns.google"))
+                .put("detour", YOUTUBE_TAG).put("dynamic_detour", true))
+        }
         return JSONObject()
             .put("log", JSONObject().put("level", when {
                 normalized.connectionLogsEnabled -> "info"

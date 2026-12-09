@@ -674,6 +674,7 @@ class AppVpnService : VpnService() {
                     restartRuAfterUnderlayChange(generationId)
                     return@withLifecycleLock
                 }
+                youtubeConnection.start(settings, runtimeReady = false)
                 val established = try {
                     ruTunFactory.establishWireGuard(settings, underlay, prepared.credential.wireguard)
                 } catch (error: TunInterfaceConfigurationException) {
@@ -1180,6 +1181,7 @@ class AppVpnService : VpnService() {
         }
         currentRuntimeMode = runtimeMode
         preparedMetadata?.let { acceptPreparedMetadata(repository, it) }
+        if (runtimeMode == VpnRuntimeMode.ACCOUNT) youtubeConnection.start(settings, runtimeReady = false)
         notificationServerLabel = runtimeServerLabel(settings)
         val underlyingSnapshot = underlyingNetworkSource.currentSnapshot()
         recordDiagnostic(
@@ -1788,6 +1790,9 @@ class AppVpnService : VpnService() {
     }
 
     private suspend fun probeYoutubeConnection(config: YoutubeConnectionConfig): Boolean? {
+        connectionOrchestrator.activeTransitionJob()?.let { transition ->
+            if (withTimeoutOrNull(2_000) { transition.join(); true } != true) return null
+        }
         val network = underlyingNetworkSource.currentSnapshot()?.signature ?: return null
         val owner = connectionOrchestrator.snapshot().owner ?: return null
         fun current(): Boolean = isCurrentService() && currentState == VpnConnectionState.CONNECTED &&

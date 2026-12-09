@@ -83,7 +83,7 @@ elif mode=='extract':
     actual={'python':sys.version.split()[0],'zlib':zlib.ZLIB_VERSION,'zlib_runtime':zlib.ZLIB_RUNTIME_VERSION}
     assert actual==inputs['packaging'], 'Packaging runtime mismatch: expected '+str(inputs['packaging'])+', actual '+str(actual)
     assert inputs['source_commit']=='55faa763f986f4ca8a492d9b2719bc6330d2bef5'
-    assert inputs['version'] in ('1.14.1-extended-2.7.2-nokinv-28','1.14.1-extended-2.7.2-nokinv-30','1.14.1-extended-2.7.2-nokinv-31','1.14.1-extended-2.7.2-nokinv-32','1.14.1-extended-2.7.2-nokinv-33','1.14.1-extended-2.7.2-nokinv-34','1.14.1-extended-2.7.2-nokinv-35','1.14.1-extended-2.7.2-nokinv-36','1.14.1-extended-2.7.2-nokinv-37')
+    assert inputs['version'] in ('1.14.1-extended-2.7.2-nokinv-28','1.14.1-extended-2.7.2-nokinv-30','1.14.1-extended-2.7.2-nokinv-31','1.14.1-extended-2.7.2-nokinv-32','1.14.1-extended-2.7.2-nokinv-33','1.14.1-extended-2.7.2-nokinv-34','1.14.1-extended-2.7.2-nokinv-35','1.14.1-extended-2.7.2-nokinv-36','1.14.1-extended-2.7.2-nokinv-37','1.14.1-extended-2.7.2-nokinv-38')
     assert inputs['local_source_commit']=='0d157d028f75f0e5f554f5b0aa53863fce4a0a1c'
     assert inputs['abis']==['arm64-v8a','armeabi-v7a','x86_64']
     assert sha((source/'build-libbox.ps1').read_bytes())==inputs['recipe_sha256']
@@ -138,7 +138,7 @@ elif mode=='merge':
     if inputs['aar_sha256'] is not None:
         assert result['aar_sha256']==inputs['aar_sha256'], 'AAR byte reproduction mismatch; output retained'
     else:
-        assert inputs['version'] in ('1.14.1-extended-2.7.2-nokinv-30','1.14.1-extended-2.7.2-nokinv-31','1.14.1-extended-2.7.2-nokinv-32','1.14.1-extended-2.7.2-nokinv-33','1.14.1-extended-2.7.2-nokinv-34','1.14.1-extended-2.7.2-nokinv-35','1.14.1-extended-2.7.2-nokinv-36','1.14.1-extended-2.7.2-nokinv-37'), 'missing expected AAR checksum'
+        assert inputs['version'] in ('1.14.1-extended-2.7.2-nokinv-30','1.14.1-extended-2.7.2-nokinv-31','1.14.1-extended-2.7.2-nokinv-32','1.14.1-extended-2.7.2-nokinv-33','1.14.1-extended-2.7.2-nokinv-34','1.14.1-extended-2.7.2-nokinv-35','1.14.1-extended-2.7.2-nokinv-36','1.14.1-extended-2.7.2-nokinv-37','1.14.1-extended-2.7.2-nokinv-38'), 'missing expected AAR checksum'
     print(json.dumps({k:v for k,v in result.items() if k!='members'}))
 else:
     raise ValueError(mode)

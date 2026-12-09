@@ -142,7 +142,7 @@ internal class VpnCoreController(
         prepareCandidates("proxy", targetUrls, timeoutMillis, watchdog)
 
     override fun prepareYoutubeProbe(): VpnReadinessProbe =
-        prepareCandidates("youtube-ru", listOf("https://www.youtube.com/robots.txt"), 2_500, watchdog = true)
+        prepareCandidates("youtube-ru", listOf("https://redirector.googlevideo.com/report_mapping"), 2_500, watchdog = true)
 
     private fun prepareCandidates(outbound: String, targetUrls: List<String>, timeoutMillis: Long, watchdog: Boolean): VpnReadinessProbe {
         val core = server

@@ -24,6 +24,7 @@ internal class YoutubeConnection(
     @Volatile private var target: String? = null
     private var job: Job? = null
     private var expiry: Job? = null
+    private var readyRuntime: CompletableDeferred<Unit>? = null
     @Volatile private var sequence = 0L
 
     fun configFor(settings: StoredSettings): YoutubeConnectionConfig? =
@@ -31,18 +32,24 @@ internal class YoutubeConnection(
             configuration.takeIf { target == requested && validUntil > System.currentTimeMillis() }
         }
 
-    @Synchronized fun start(settings: StoredSettings) {
+    @Synchronized fun start(settings: StoredSettings, runtimeReady: Boolean = true) {
         val next = targetFor(settings)
-        if (next == target && job?.isActive == true) return
+        if (next == target && job?.isActive == true) {
+            if (runtimeReady) readyRuntime?.complete(Unit)
+            return
+        }
         val hadConfiguration = configuration != null
         stop()
         if (hadConfiguration) onConfigurationChanged()
         if (next == null) return
         target = next
         val owner = sequence
+        val runtime = CompletableDeferred<Unit>()
+        if (runtimeReady) runtime.complete(Unit)
+        readyRuntime = runtime
         job = scope.launch {
             try {
-                run(owner, next)
+                run(owner, next, runtime)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -58,6 +65,7 @@ internal class YoutubeConnection(
         target = null
         job?.cancel()
         job = null
+        readyRuntime = null
         expiry?.cancel()
         expiry = null
         configuration = null
@@ -82,7 +90,7 @@ internal class YoutubeConnection(
         if (changed) onConfigurationChanged()
     }
 
-    private suspend fun run(owner: Long, expectedTarget: String) {
+    private suspend fun run(owner: Long, expectedTarget: String, runtime: Deferred<Unit>) {
         var grant: BackendYoutubeAccess? = null
         val pair = WireGuardKeyStore.android(context).getOrCreate()
         try {
@@ -150,8 +158,13 @@ internal class YoutubeConnection(
                     if (response.status == "ready") {
                         val config = runtimeConfig(response, checkNotNull(keyId), pair.privateKey)
                         publish(owner, config, response.expiresAtEpochMillis)
+                        val now = System.currentTimeMillis()
+                        val renewAt = now + renewDelayMillis(response.expiresAtEpochMillis, now)
                         val nodeId = response.nodeId
-                        if (nodeId != null) {
+                        if (nodeId != null && withTimeoutOrNull((renewAt - now).coerceAtLeast(1)) {
+                                runtime.await()
+                                true
+                            } == true && System.currentTimeMillis() < response.expiresAtEpochMillis) {
                             val probe = probeConnection(config)
                             if (probe == true || failedNodes.size == 8) {
                                 failedNodes.clear()
@@ -183,7 +196,7 @@ internal class YoutubeConnection(
                                 }
                             }
                         }
-                        delay(renewDelayMillis(response.expiresAtEpochMillis, System.currentTimeMillis()))
+                        delay((renewAt - System.currentTimeMillis()).coerceAtLeast(0))
                     } else {
                         delay(2_000)
                     }

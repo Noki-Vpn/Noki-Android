@@ -104,6 +104,21 @@ class YoutubeConnectionTest {
         } finally { fixture.close() }
     }
 
+    @Test fun admissionPreparesDuringMainStartupAndProbesOnceTheRuntimeIsReady() = runBlocking {
+        val probes = AtomicInteger()
+        val fixture = Fixture(probe = { probes.incrementAndGet(); true }) {
+            youtubeAccessFixture().put("node_id", "55555555-5555-4555-8555-555555555555")
+        }
+        try {
+            fixture.connection.start(settings(), runtimeReady = false)
+            waitUntil { fixture.connection.configFor(settings()) != null }
+            assertEquals(0, probes.get())
+            fixture.connection.start(settings())
+            waitUntil { probes.get() == 1 }
+            assertEquals(1, fixture.requests.count { it.url.encodedPath == "/v1/vpn/youtube-access" })
+        } finally { fixture.close() }
+    }
+
     private fun settings(): StoredSettings = DefaultStoredSettingsFactory.create(sdkInt = 35, isFreshInstall = false).let {
         it.copy(isAuthenticated = true, backendAccessToken = "access", backendDeviceId = "11111111-1111-4111-8111-111111111111",
             backendDeviceKey = "device-key", userProfile = it.userProfile.copy(backendUserId = "account", selectedPlanTier = "plus"),
