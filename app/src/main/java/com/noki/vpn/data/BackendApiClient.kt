@@ -489,7 +489,7 @@ class BackendApiClient(
             val signature = challengeSigner(proof.nonce)
             val url = jsonApi.apiUrl(path).toHttpUrl().newBuilder().addQueryParameter("device_id", deviceId).build()
             val request = Request.Builder().url(url).header("Authorization", "Bearer $token")
-                .header("X-Noki-Youtube-Health", "1")
+                .header("X-Noki-Youtube-Health", "2")
                 .currentDeviceHeaders(deviceId, deviceKey)
                 .header("X-Device-Nonce", proof.nonce).header("X-Device-Signature", signature)
             if (path == "/vpn/youtube-access") payload!!.put("device_id", deviceId).put("device_key", deviceKey)
@@ -525,24 +525,33 @@ class BackendApiClient(
 
     internal suspend fun enrollRuEntry(
         token: String, deviceId: String, deviceKey: String, nonce: String, signature: String,
-        publicKeyId: String, relayNodeId: String,
+        publicKeyId: String, relayNodeId: String, renewing: RuEntryCredential? = null,
     ): RuEntryCredential = RuWireGuardSessionJsonParser.parseEntryCredential(
         jsonApi.post("/vpn/ru-entry", JSONObject().put("device_id", deviceId).put("device_key", deviceKey)
             .put("device_nonce", nonce).put("device_signature", signature).put("public_key_id", canonicalRuUuid(publicKeyId))
-            .put("relay_node_id", canonicalRuUuid(relayNodeId)), token, headers = mapOf("X-Noki-Wait-For-Peer" to "1")),
+            .put("relay_node_id", canonicalRuUuid(relayNodeId)), token, headers = buildMap {
+                put("X-Noki-Wait-For-Peer", "1")
+                if (renewing != null) {
+                    val address = renewing.wireguard.address.removeSuffix("/32")
+                    put("X-Noki-Renew-Lease", "$address:${checkNotNull(renewing.leaseGeneration)}")
+                }
+            }),
         expectedRelay = relayNodeId,
     )
 
     internal suspend fun releaseRuEntry(
         token: String, deviceId: String, deviceKey: String, nonce: String, signature: String,
         credential: RuEntryCredential,
-    ) {
-        val keyId = credential.publicKeyId ?: return
-        val generation = credential.leaseGeneration ?: return
-        postJson("/vpn/ru-entry/release", JSONObject().put("device_id", deviceId).put("device_key", deviceKey)
+    ): Boolean {
+        val keyId = checkNotNull(credential.publicKeyId)
+        val generation = checkNotNull(credential.leaseGeneration)
+        val result = jsonApi.post("/vpn/ru-entry/release", JSONObject().put("device_id", deviceId).put("device_key", deviceKey)
             .put("device_nonce", nonce).put("device_signature", signature)
             .put("relay_node_id", canonicalRuUuid(credential.relayNodeId)).put("public_key_id", canonicalRuUuid(keyId))
-            .put("client_address", credential.wireguard.address.removeSuffix("/32")).put("lease_generation", generation), token)
+            .put("client_address", credential.wireguard.address.removeSuffix("/32")).put("lease_generation", generation),
+            token, headers = mapOf("X-Noki-Confirm-Inactive" to "1"))
+        val released = result.opt("released") as? Boolean ?: return false
+        return released || result.opt("inactive") == true
     }
 
     override suspend fun createRuWireGuardSession(
@@ -871,6 +880,27 @@ class BackendApiClient(
         Unit
     }
 
+    private fun inviteRegistration(
+        deviceKey: String?,
+        deviceId: String?,
+        deviceName: String,
+        publicKey: String,
+        deviceClaims: List<String>,
+        platform: String,
+    ): JSONObject = JSONObject()
+        .put("device_key", deviceKey)
+        .put("device_id", deviceId)
+        .put("device_name", deviceName)
+        .put("platform", platform)
+        .put("public_key", publicKey)
+        .put("key_algorithm", "rsa-sha256")
+        .put("device_claims", JSONArray(deviceClaims))
+
+    private fun JSONObject.inviteSession() = BackendInviteAcceptPayload(
+        tokens = toBackendAuthTokens(),
+        device = getJSONObject("device").toBackendDevice(),
+    )
+
     suspend fun acceptDeviceInvite(
         inviteCode: String,
         deviceKey: String?,
@@ -880,23 +910,56 @@ class BackendApiClient(
         deviceClaims: List<String>,
         platform: String = "android",
     ): BackendInviteAcceptPayload {
-        val claims = JSONArray().apply {
-            deviceClaims.forEach { put(it) }
-        }
-        val payload = JSONObject()
+        val payload = inviteRegistration(deviceKey, deviceId, deviceName, publicKey, deviceClaims, platform)
             .put("invite_code", inviteCode)
-            .put("device_key", deviceKey)
-            .put("device_id", deviceId)
-            .put("device_name", deviceName)
-            .put("platform", platform)
-            .put("public_key", publicKey)
-            .put("key_algorithm", "rsa-sha256")
-            .put("device_claims", claims)
-        val response = postJson("/devices/invites/accept", payload)
-        return BackendInviteAcceptPayload(
-            tokens = response.toBackendAuthTokens(),
-            device = response.getJSONObject("device").toBackendDevice(),
+        return postJson("/devices/invites/accept", payload).inviteSession()
+    }
+
+    internal suspend fun startDevicePairing(
+        deviceKey: String?, deviceId: String?, deviceName: String, publicKey: String, deviceClaims: List<String>,
+    ): BackendPairing {
+        val response = postJson("/devices/pairing/start",
+            inviteRegistration(deviceKey, deviceId, deviceName, publicKey, deviceClaims, "android")
+                .put("supports_full_access", true))
+        return BackendPairing(
+            id = java.util.UUID.fromString(response.getString("pairing_id")).toString(),
+            secret = response.getString("secret").also { require(it.isNotBlank()) },
         )
+    }
+
+    internal suspend fun pollDevicePairing(pairing: BackendPairing): BackendInviteAcceptPayload? {
+        val response = postJson("/devices/pairing/poll",
+            JSONObject().put("pairing_id", pairing.id).put("secret", pairing.secret))
+        return when (response.getString("status")) {
+            "pending" -> null
+            "approved" -> {
+                val session = response.getJSONObject("session")
+                val device = session.getJSONObject("device")
+                require(device.optString("access_role") in setOf("owner", "invited") && device.optBoolean("is_active"))
+                session.inviteSession().also { require(it.tokens.accessToken.isNotBlank()) }
+            }
+            "expired" -> throw BackendException("pairing_expired", 410)
+            else -> throw BackendException("invalid_pairing_response", 502)
+        }
+    }
+
+    internal suspend fun previewDevicePairing(
+        pairingId: String, token: String, currentDeviceId: String, currentDeviceKey: String,
+    ): BackendPairingPreview {
+        val preview = postJson("/devices/pairing/preview", JSONObject().put("pairing_id", pairingId),
+            token, currentDeviceId, currentDeviceKey)
+        val name = preview.getString("device_name").filterNot { it.isISOControl() || it.category == CharCategory.FORMAT }
+            .trim().take(128).also { require(it.isNotEmpty()) }
+        return BackendPairingPreview(name, preview.optBoolean("supports_full_access"))
+    }
+
+    internal suspend fun approveDevicePairing(
+        pairingId: String, token: String, currentDeviceId: String, currentDeviceKey: String,
+        grantFullAccess: Boolean,
+    ) {
+        postJson("/devices/pairing/approve", JSONObject().put("pairing_id", pairingId)
+            .put("grant_full_access", grantFullAccess),
+            token, currentDeviceId, currentDeviceKey)
     }
 
     suspend fun uploadAppLogs(
@@ -916,6 +979,16 @@ class BackendApiClient(
 
     suspend fun appNotifications(token: String): List<BackendAppNotification> =
         contentClient.appNotifications(token)
+
+    internal suspend fun nextCampaign(token: String, deviceId: String, deviceKey: String) =
+        contentClient.nextCampaign(token, deviceId, deviceKey)
+
+    internal suspend fun openCampaign(token: String, id: String) = contentClient.openCampaign(token, id)
+
+    internal suspend fun confirmCampaign(token: String, id: String, claimId: String) =
+        contentClient.confirmCampaign(token, id, claimId)
+
+    internal suspend fun voteCampaign(token: String, id: String, answer: Int) = contentClient.voteCampaign(token, id, answer)
 
     suspend fun registerFcmToken(
         token: String,

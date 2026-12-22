@@ -4,6 +4,11 @@ import android.os.SystemClock
 import com.noki.vpn.data.AuthRefreshRejectedException
 import com.noki.vpn.data.AndroidDeviceInfo
 import com.noki.vpn.data.AppDiagnosticLogPolicy
+import com.noki.vpn.data.AppCampaign
+import com.noki.vpn.data.BackendAppNotification
+import com.noki.vpn.data.BackendException
+import com.noki.vpn.data.campaignId
+import kotlinx.coroutines.async
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -77,6 +82,62 @@ internal fun AppUiRuntime.deleteAppNotification(notificationId: String) {
         appNotificationHistory = history.notifications,
         hasUnreadAppNotifications = history.hasUnread,
     )
+}
+
+// Only the foreground UI requests these. FCM and the VPN service never start a campaign poll.
+internal suspend fun AppUiRuntime.loadCampaign(userId: String, history: BackendAppNotification?): AppCampaign? {
+    val attempt = authSessionCoordinator.attempt() ?: return null
+    if (uiState.userProfile.backendUserId != userId || backendDeviceId.isBlank() || backendDeviceKey.isBlank()) return null
+    val id = history?.let { requireNotNull(it.campaignId) }
+    // Retry persisted receipts before asking for another delivery, even after a process restart.
+    // The server accepts duplicate confirmations for the same claim without moving shown_at.
+    val pending = uiState.appNotificationHistory.filter { it.campaignId != null && it.action != null }
+    if (pending.isNotEmpty()) {
+        val settings = repository.load()
+        if (settings.userProfile.backendUserId != userId || settings.backendDeviceId != backendDeviceId) return null
+        for (item in pending) {
+            try {
+                authSessionCoordinator.run(attempt) { token ->
+                    backendApi.confirmCampaign(token, requireNotNull(item.campaignId), requireNotNull(item.action))
+                }
+            } catch (e: BackendException) { if (e.statusCode != 404) throw e }
+            if (!authSessionCoordinator.isCurrent(attempt)) return null
+            repository.finishCampaignDelivery(item, settings)
+        }
+        refreshAppNotificationHistoryState()
+    }
+    val result = authSessionCoordinator.run(attempt) { token ->
+        if (id == null) backendApi.nextCampaign(token, backendDeviceId, backendDeviceKey)
+        else backendApi.openCampaign(token, id)
+    }
+    return result?.takeIf { authSessionCoordinator.isCurrent(attempt) && uiState.userProfile.backendUserId == userId }
+}
+
+internal suspend fun AppUiRuntime.campaignShown(userId: String, item: BackendAppNotification) {
+    val id = requireNotNull(item.campaignId)
+    val claim = requireNotNull(item.action)
+    val attempt = checkNotNull(authSessionCoordinator.attempt())
+    check(uiState.userProfile.backendUserId == userId)
+    val stored = repository.load()
+    check(stored.userProfile.backendUserId == userId && stored.backendDeviceId == backendDeviceId)
+    check(repository.acceptAppNotification(item, stored) {})
+    refreshAppNotificationHistoryState()
+    // The user can close immediately. Finish this bounded write in the runtime scope.
+    scope.async {
+        authSessionCoordinator.run(attempt) { token -> backendApi.confirmCampaign(token, id, claim) }
+        if (authSessionCoordinator.isCurrent(attempt)) {
+            repository.finishCampaignDelivery(item, stored)
+            refreshAppNotificationHistoryState()
+        }
+    }.await()
+}
+
+internal suspend fun AppUiRuntime.voteCampaign(userId: String, campaign: AppCampaign, answer: Int): Int {
+    val attempt = checkNotNull(authSessionCoordinator.attempt())
+    check(userId == uiState.userProfile.backendUserId && answer in campaign.options.indices)
+    val saved = authSessionCoordinator.run(attempt) { token -> backendApi.voteCampaign(token, campaign.id, answer) }
+    check(authSessionCoordinator.isCurrent(attempt) && saved in campaign.options.indices)
+    return saved
 }
 
 internal fun AppUiRuntime.uploadLocalLogs() {

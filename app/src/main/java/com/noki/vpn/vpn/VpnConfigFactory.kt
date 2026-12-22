@@ -14,6 +14,7 @@ object VpnConfigFactory {
     private const val DNS_TAG = "noki-node-dns"
     private const val BOOTSTRAP_TAG = "bootstrap"
     private const val YOUTUBE_TAG = "youtube-ru"
+    private const val YOUTUBE_NODE_DNS_TAG = "youtube-node-dns"
     private const val YOUTUBE_EGRESS_DNS_TAG = "youtube-egress-dns"
     private const val YOUTUBE_RULE = "geosite:youtube"
     private const val ENTRY_ROUTE_HOST = "entry-route.invalid"
@@ -35,20 +36,21 @@ object VpnConfigFactory {
             VpnProfileValidator.isUsable(profile, advancedSettings)) { "multihop_profile_invalid" }
         val routed = routedConfig(advancedSettings, geodata, JSONArray().put(proxyOutbound(profile, advancedSettings.gamingModeEnabled)),
             mtu = VpnTunnelPolicy.MTU, address = "10.10.0.2/32", dnsServers = listOf(VpnTunnelPolicy.DNS_SERVER),
-            youtubeConnection = youtubeConnection)
+            youtubeConnection = youtubeConnection, ipv6Available = profile.ipv6EgressAvailable)
         if (profile.entryRoute) blockUntilEntryRoute(routed)
         return routed.toString(2)
     }
 
     internal fun buildWireGuard(config: BackendRuWireGuardConfig, privateKey: ByteArray,
                        advancedSettings: AdvancedSettings, geodata: GeositeAsset.Snapshot,
-                       youtubeConnection: YoutubeConnectionConfig? = null, entryRouteGateway: String? = null): String {
+                       youtubeConnection: YoutubeConnectionConfig? = null, entryRouteGateway: String? = null,
+                       ipv6EgressAvailable: Boolean = false): String {
         require(advancedSettings.ruRelayEnabled) { "wireguard_requires_ru_relay" }
-        val endpoint = wireGuardEndpoint(config, privateKey, "proxy", keepalive = 5)
-        val endpoints = JSONArray()
-        endpoints.put(endpoint)
+        val active = if (!ipv6EgressAvailable && config.addressV6 != null)
+            config.copy(addressV6 = null, allowedIps = listOf("0.0.0.0/0")) else config
+        val endpoint = wireGuardEndpoint(active, privateKey, "proxy", keepalive = 5)
         val routed = routedConfig(advancedSettings, geodata, JSONArray(), config.mtu, config.address, config.dns,
-            youtubeConnection, endpoints)
+            youtubeConnection, active.addressV6 != null, JSONArray().put(endpoint))
         if (entryRouteGateway != null) blockUntilEntryRoute(routed, entryRouteGateway)
         return routed.toString(2)
     }
@@ -78,7 +80,8 @@ object VpnConfigFactory {
         val peerPort = config.endpoint.substringAfterLast(':').toIntOrNull()
         require(peerHost.isNotBlank() && peerPort != null && peerPort in 1..65535) { "wireguard_config_invalid" }
         return JSONObject().put("type", "wireguard").put("tag", tag).put("system", false)
-            .put("address", JSONArray().put(config.address)).put("private_key", Base64.getEncoder().encodeToString(privateKey))
+            .put("address", JSONArray().put(config.address).apply { config.addressV6?.let { put(it) } })
+            .put("private_key", Base64.getEncoder().encodeToString(privateKey))
             .put("mtu", config.mtu).put("peers", JSONArray().put(JSONObject()
                 .put("address", peerHost).put("port", peerPort).put("public_key", config.serverPublicKey)
                 .put("allowed_ips", JSONArray(config.allowedIps)).put("persistent_keepalive_interval", keepalive)))
@@ -86,8 +89,15 @@ object VpnConfigFactory {
 
     internal fun youtubeEndpointConfig(connection: YoutubeConnectionConfig): String = youtubeEndpoint(connection).toString()
 
+    internal fun embeddedYoutubeEndpoint(config: String): String? {
+        if (!config.contains(YOUTUBE_TAG)) return null
+        val endpoints = JSONObject(config).optJSONArray("endpoints") ?: return null
+        return (0 until endpoints.length()).map(endpoints::getJSONObject)
+            .singleOrNull { it.optString("tag") == YOUTUBE_TAG }?.toString()
+    }
+
     private fun youtubeEndpoint(connection: YoutubeConnectionConfig): JSONObject =
-        wireGuardEndpoint(connection.wireguard, connection.privateKey, YOUTUBE_TAG, keepalive = 0)
+        wireGuardEndpoint(connection.wireguard, connection.privateKey, YOUTUBE_TAG, keepalive = 25)
 
     fun buildProbe(profile: VlessProfile): String = JSONObject()
         .put("log", JSONObject().put("level", "warn"))
@@ -99,7 +109,8 @@ object VpnConfigFactory {
 
     private fun routedConfig(settings: AdvancedSettings, geodata: GeositeAsset.Snapshot, outbounds: JSONArray,
                               mtu: Int, address: String, dnsServers: List<String>,
-                              youtubeConnection: YoutubeConnectionConfig?, endpoints: JSONArray = JSONArray()): JSONObject {
+                              youtubeConnection: YoutubeConnectionConfig?, ipv6Available: Boolean,
+                              endpoints: JSONArray = JSONArray()): JSONObject {
         val normalized = DomainRulePolicy.normalizeSettings(settings)
         val selectors = (normalized.alwaysOnDomains + normalized.bypassDomains +
             if (normalized.youtubeNoAdsEnabled) listOf(YOUTUBE_RULE) else emptyList())
@@ -110,7 +121,10 @@ object VpnConfigFactory {
                 ?: throw IllegalArgumentException("geosite_category_ru_empty")
         } else null
         // Reject at SYN pre-match, before sniff or any direct/domain route. Never degrade to silent drop.
-        val rules = JSONArray().put(JSONObject().put("ip_version", 6).put("action", "reject").put("no_drop", true))
+        val rules = JSONArray()
+        if (!ipv6Available) {
+            rules.put(JSONObject().put("ip_version", 6).put("action", "reject").put("no_drop", true))
+        }
         rules.put(JSONObject().put("inbound", JSONArray().put("tun"))
             .put("action", "sniff").put("sniffer", JSONArray().put("http").put("tls")
                 .apply { if (normalized.youtubeNoAdsEnabled) put("quic") }))
@@ -130,20 +144,40 @@ object VpnConfigFactory {
         rules
             .put(JSONObject().put("port", JSONArray().put(853)).put("network", JSONArray().put("tcp").put("udp"))
                 .put("action", "reject"))
-        russian?.let { rules.put(route(JSONObject(it.toString()), "direct")) }
         rules.put(route(JSONObject().put("ip_cidr", JSONArray(privateCidrs)), "direct"))
         val dnsRules = JSONArray()
-        russian?.let { dnsRules.put(JSONObject(it.toString()).put("server", BOOTSTRAP_TAG)) }
         if (normalized.youtubeNoAdsEnabled) {
             val youtube = domainMatch(listOf(YOUTUBE_RULE), resolved)
                 ?: throw IllegalArgumentException("geosite_youtube_empty")
+            // Media QUIC is dropped by the gateway. The API must use its TLS-only mixed exit.
+            // Keep redirector available for HTTP/3 and the endpoint health check.
+            val tcpOnly = JSONObject().put("type", "logical").put("mode", "or").put("rules", JSONArray()
+                .put(JSONObject().put("domain", "youtubei.googleapis.com"))
+                .put(JSONObject().put("type", "logical").put("mode", "and").put("rules", JSONArray()
+                    .put(JSONObject().put("domain_suffix", "googlevideo.com"))
+                    .put(JSONObject().put("domain", "redirector.googlevideo.com").put("invert", true)))))
+            rules.put(JSONObject().put("type", "logical").put("mode", "and").put("rules", JSONArray()
+                .put(JSONObject().put("network", "udp").put("port", 443)).put(tcpOnly))
+                .put("action", "reject").put("no_drop", true))
             rules.put(route(networkDomainMatch(youtube, "udp"), YOUTUBE_TAG).put("udp_timeout", "120s"))
             rules.put(route(networkDomainMatch(youtube, "tcp"), YOUTUBE_TAG))
+            // The dedicated gateway selects the API's upstream family. Media keeps its IPv4 path.
+            if (ipv6Available) {
+                dnsRules.put(JSONObject().put("type", "logical").put("mode", "and").put("rules", JSONArray()
+                    .put(youtube).put(JSONObject().put("query_type", JSONArray(listOf("AAAA", "HTTPS", "SVCB")))))
+                    .put("action", "predefined").put("rcode", "NOERROR"))
+            }
             dnsRules.put(JSONObject(youtube.toString()).put("action", "evaluate")
-                .put("server", YOUTUBE_EGRESS_DNS_TAG).put("timeout", "750ms").put("disable_cache", true))
+                .put("server", YOUTUBE_NODE_DNS_TAG).put("timeout", "450ms"))
             dnsRules.put(JSONObject().put("action", "respond").put("match_response", true).put("response_rcode", "NOERROR"))
-            dnsRules.put(JSONObject(youtube.toString()).put("server", DNS_TAG))
+            dnsRules.put(JSONObject(youtube.toString()).put("server", YOUTUBE_EGRESS_DNS_TAG)
+                .put("timeout", "1500ms").put("disable_cache", true))
             youtubeConnection?.let { endpoints.put(youtubeEndpoint(it)) }
+        }
+        // youtube.ru is also in category-ru. Keep its traffic and DNS on the protected routes.
+        russian?.let {
+            rules.put(route(JSONObject(it.toString()), "direct"))
+            dnsRules.put(JSONObject(it.toString()).put("server", BOOTSTRAP_TAG))
         }
         val bootstrapDomains = JSONObject().put("domain_suffix", JSONArray().put("googleapis.cn"))
         rules.put(route(JSONObject(bootstrapDomains.toString()), "direct"))
@@ -159,12 +193,13 @@ object VpnConfigFactory {
             rules.put(route(JSONObject(match.toString()), "direct"))
             dnsRules.put(match.put("server", BOOTSTRAP_TAG))
         }
-        // The wire list supplies an explicit primary. Native DNS has no synthesized failover.
-        val dns = JSONArray().put(JSONObject().put("type", "tcp").put("tag", DNS_TAG)
+        fun nodeDns(tag: String) = JSONObject().put("type", "tcp").put("tag", tag)
             .put("server", dnsServers.first()).put("server_port", 53).put("detour", "proxy")
-            .put("domain_resolver", resolver(BOOTSTRAP_TAG)))
-        dns.put(bootstrapServer())
+            .put("domain_resolver", resolver(BOOTSTRAP_TAG))
+        val dns = JSONArray().put(nodeDns(DNS_TAG)).put(bootstrapServer())
         if (normalized.youtubeNoAdsEnabled) {
+            // The same Noki resolver, with a separate TCP pool for YouTube's shorter deadline.
+            dns.put(nodeDns(YOUTUBE_NODE_DNS_TAG))
             dns.put(JSONObject().put("type", "https").put("tag", YOUTUBE_EGRESS_DNS_TAG)
                 .put("server", "8.8.8.8").put("server_port", 443).put("path", "/dns-query")
                 .put("tls", JSONObject().put("enabled", true).put("server_name", "dns.google"))
@@ -177,26 +212,29 @@ object VpnConfigFactory {
                 else -> "warn"
             }))
             .put("inbounds", JSONArray().put(JSONObject().put("type", "tun").put("tag", "tun")
-                .put("interface_name", "noki0").put("mtu", mtu).put("address", JSONArray().put(address))
+                .put("interface_name", "noki0").put("mtu", mtu)
+                .put("address", JSONArray().put(address).put("${VpnTunnelPolicy.TUN_IPV6}/128"))
                 .put("dns_mode", "hijack").put("dns_address", JSONArray().put(VpnTunnelPolicy.DNS_SERVER))
                 // The VPN app is excluded from TUN; mixed's kernel TCP replies would follow its underlay route.
                 .put("auto_route", false).put("stack", "gvisor")))
             .put("outbounds", outbounds.put(JSONObject().put("type", "direct").put("tag", "direct")
                 .put("domain_resolver", resolver(BOOTSTRAP_TAG))))
-            .put("dns", JSONObject().put("servers", dns).put("final", DNS_TAG).put("strategy", "ipv4_only")
+            .put("dns", JSONObject().put("servers", dns).put("final", DNS_TAG)
+                .put("strategy", if (ipv6Available) "prefer_ipv6" else "ipv4_only")
                 .put("reverse_mapping", true).put("rules", dnsRules))
             .put("route", JSONObject().put("rules", rules).put("final", "proxy").put("auto_detect_interface", true)
-                .put("default_domain_resolver", resolver(DNS_TAG)))
+                .put("default_domain_resolver", resolver(DNS_TAG, ipv6Available)))
             .apply { if (endpoints.length() > 0) put("endpoints", endpoints) }
     }
 
     private fun route(match: JSONObject, outbound: String): JSONObject = match.put("action", "route").put("outbound", outbound)
     private fun bootstrapServer(): JSONObject = JSONObject().put("type", "local").put("tag", BOOTSTRAP_TAG)
-    private fun resolver(server: String): JSONObject = JSONObject().put("server", server).put("strategy", "ipv4_only")
+    private fun resolver(server: String, dual: Boolean = false): JSONObject = JSONObject().put("server", server)
+        .put("strategy", if (dual) "prefer_ipv6" else "ipv4_only")
 
     private fun networkDomainMatch(domains: JSONObject, network: String): JSONObject =
         JSONObject().put("type", "logical").put("mode", "and").put("rules", JSONArray()
-            .put(JSONObject(domains.toString())).put(JSONObject().put("network", JSONArray().put(network))))
+            .put(domains).put(JSONObject().put("network", JSONArray().put(network))))
 
     private fun domainMatch(selectors: List<String>, geosite: Map<String, JSONObject>): JSONObject? {
         val fields = linkedMapOf<String, LinkedHashSet<String>>()
@@ -289,6 +327,9 @@ object VpnConfigFactory {
             .put("server", profile.host).put("server_port", port).put("tls", tls)
             .put("domain_resolver", resolver(BOOTSTRAP_TAG)).apply {
                 if (hy2) put("password", profile.uuid) else {
+                    // Keep the existing transport alive even when the app using it is idle.
+                    put("tcp_keep_alive", "45s")
+                    put("tcp_keep_alive_interval", "15s")
                     put("uuid", profile.uuid)
                     if (profile.flow.isNotBlank()) put("flow", profile.flow)
                     if (transport == "xhttp") put("transport", JSONObject().put("type", "xhttp").put("mode", "stream-up")

@@ -1,165 +1,141 @@
 package com.noki.vpn.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.text.PlatformTextStyle
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.styropyr0.prismal.sources.PrismalGlassLayer
+import androidx.compose.ui.unit.sp
+import com.noki.vpn.data.AppLanguage
+
+private const val EmailCodeLength = 6
 
 @Composable
-internal fun AuthVerificationCodeField(
+internal fun AuthVerificationCodeForm(
+    email: String,
+    language: AppLanguage,
     value: String,
     onValueChange: (String) -> Unit,
-    placeholder: String,
-    buttonText: String,
-    showButton: Boolean,
-    onButtonClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    inputEnabled: Boolean = true,
-    buttonEnabled: Boolean = true,
-    buttonLoading: Boolean = false,
-    backdrop: PrismalGlassLayer? = null,
-    liveGlassEnabled: Boolean = false,
-    keyboardType: KeyboardType = KeyboardType.Number,
-    buttonEndInset: Float = 6f,
+    cooldownSeconds: Int,
+    busy: Boolean,
+    onResend: () -> Unit,
+    error: String?,
+    step: Int,
+    count: Int,
+    liveGlassEnabled: Boolean,
+    onBack: () -> Unit,
+    submitText: String,
+    onSubmit: () -> Unit,
 ) {
-    val metrics = nokiAdaptiveMetrics(LocalConfiguration.current.screenWidthDp.dp)
-    val interactionSource = remember { MutableInteractionSource() }
-    val buttonInteractionSource = remember { MutableInteractionSource() }
-    val shape = RoundedCornerShape(metrics.dp(20f))
-    val buttonShape = RoundedCornerShape(metrics.dp(14f))
-    val buttonClickAnimator = rememberAuthButtonClickAnimator()
-    val font14 = authSp(14f)
-    val font18 = authSp(18f)
-    val buttonFontSize = if (buttonText.contains("(") || buttonText.length > 12) authSp(10f) else font14
-    val line12 = authSp(12f)
-
-    Box(
-        modifier = modifier
-            .background(NokiBgLighter, shape)
-            .border(1.dp, NokiStroke, shape),
-    ) {
-        BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
-            enabled = inputEnabled,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(start = metrics.dp(19f), end = if (showButton) metrics.dp(124f + buttonEndInset) else metrics.dp(19f)),
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
-            interactionSource = interactionSource,
-            cursorBrush = SolidColor(NokiAccentStrong),
-            textStyle = TextStyle(
-                color = NokiTextPrimary,
-                fontSize = font18,
-                lineHeight = line12,
-                fontFamily = ManropeFontFamily,
-                fontWeight = FontWeight.Normal,
-                letterSpacing = authSp(0.18f),
-                platformStyle = PlatformTextStyle(includeFontPadding = false),
-            ),
-            decorationBox = { innerTextField ->
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    if (value.isEmpty()) {
-                        Text(
-                            text = placeholder,
-                            color = NokiTextMuted,
-                            fontSize = font14,
-                            lineHeight = line12,
-                            fontFamily = ManropeFontFamily,
-                            fontWeight = FontWeight.Normal,
-                            letterSpacing = authSp(0.14f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Clip,
-                        )
-                    }
-                    innerTextField()
-                }
-            },
+    val title = tr(language, "Код подтверждения", "Verification code")
+    AuthForm(title, language, liveGlassEnabled, onBack, step, count) { backdrop ->
+        Text(
+            tr(language, "Введите код, который мы отправили на", "Enter the code we sent to") + "\n" + email.trim(),
+            color = NokiTextSecondary, fontSize = 14.sp, lineHeight = 20.sp,
         )
+        AuthVerificationCodeField(title, language, value, onValueChange, cooldownSeconds, busy, onResend)
+        AuthInlineError(error, Modifier.fillMaxWidth())
+        Spacer(Modifier.weight(1f))
+        AuthPrimaryButton(
+            text = submitText,
+            loading = busy,
+            enabled = value.length == EmailCodeLength,
+            modifier = Modifier.authField(),
+            backdrop = backdrop,
+            liveGlassEnabled = liveGlassEnabled,
+            onClick = onSubmit,
+        )
+    }
+}
 
-        if (showButton) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = metrics.dp(6f), end = metrics.dp(buttonEndInset), bottom = metrics.dp(6f))
-                    .width(metrics.dp(105f))
-                    .fillMaxHeight()
-                    .nokiGlassSurface(
-                        shape = buttonShape,
-                        backdrop = backdrop,
-                        liveGlassEnabled = liveGlassEnabled,
-                        surfaceColor = authButtonSurfaceColor(NokiBgSoft),
-                        layerBlock = {
-                            scaleX = buttonClickAnimator.scale.value
-                            scaleY = buttonClickAnimator.scale.value
-                        },
-                    )
-                    .clickable(
-                        enabled = !buttonLoading && buttonEnabled,
-                        interactionSource = buttonInteractionSource,
-                        indication = null,
-                        onClick = {
-                            buttonClickAnimator.runClickAnimation(
-                                enabled = !buttonLoading && buttonEnabled,
-                                then = onButtonClick,
-                            )
-                        },
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (buttonLoading) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(metrics.dp(16f)),
-                        strokeWidth = metrics.dp(2f),
-                        color = NokiTextPrimary,
-                    )
-                } else {
-                    Text(
-                        text = buttonText,
-                        modifier = Modifier.padding(horizontal = metrics.dp(4f)),
-                        color = if (buttonEnabled) NokiTextPrimary else NokiTextMuted,
-                        fontSize = buttonFontSize,
-                        lineHeight = line12,
-                        fontFamily = ManropeFontFamily,
-                        fontWeight = FontWeight.Normal,
-                        letterSpacing = authSp(0.14f),
-                        maxLines = 2,
-                        softWrap = true,
-                        overflow = TextOverflow.Clip,
-                        textAlign = TextAlign.Center,
-                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
-                    )
-                }
-            }
+@Composable
+private fun AuthVerificationCodeField(
+    label: String,
+    language: AppLanguage,
+    value: String,
+    onValueChange: (String) -> Unit,
+    cooldownSeconds: Int,
+    busy: Boolean,
+    onResend: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val shape = NokiUiKitPolicy.fieldShape
+    val canResend = cooldownSeconds == 0 && !busy
+    fun update(input: String) {
+        val code = input.filter { it in '0'..'9' }.take(EmailCodeLength)
+        if (code != value) onValueChange(code)
+    }
+    Column(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        // Keep one editable node for paste, hardware keys and accessibility.
+        // The native handle belongs to the hidden editor, not to the displayed cells.
+        val selection = remember { TextSelectionColors(Color.Transparent, Color.Transparent) }
+        CompositionLocalProvider(LocalTextSelectionColors provides selection) {
+            BasicTextField(
+                value = TextFieldValue(value, selection = TextRange(value.length)),
+                onValueChange = { input -> update(input.text) },
+                modifier = Modifier.fillMaxWidth().height(58.dp).semantics {
+                    contentDescription = label
+                },
+                enabled = !busy, singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                interactionSource = interaction,
+                cursorBrush = SolidColor(Color.Transparent),
+                decorationBox = { input ->
+                    Box(Modifier.fillMaxSize()) {
+                        Box(Modifier.matchParentSize().alpha(0f)) { input() }
+                        Row(Modifier.matchParentSize().clearAndSetSemantics {},
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            repeat(EmailCodeLength) { index ->
+                                val active = focused && index == value.length
+                                Box(
+                                    Modifier.weight(1f).fillMaxHeight()
+                                        .background(nokiPanelColor(NokiGlassTint), shape),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (index < value.length) {
+                                        Text(value[index].toString(), color = NokiTextPrimary, fontSize = 22.sp)
+                                    } else if (active) {
+                                        Box(Modifier.size(1.dp, 24.dp).background(NokiAccentPrimary))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+            )
+        }
+        Box(
+            Modifier.heightIn(min = 48.dp).nokiClick(enabled = canResend, role = Role.Button, onClick = onResend)
+                .padding(horizontal = 10.dp), contentAlignment = Alignment.Center,
+        ) {
+            val resend = if (cooldownSeconds > 0) tr(language,
+                "Отправить повторно через $cooldownSeconds с", "Resend in $cooldownSeconds s")
+            else tr(language, "Отправить повторно", "Resend code")
+            Text(resend, color = if (canResend) NokiAccentPrimary else NokiTextMuted,
+                fontSize = 13.sp, textAlign = TextAlign.Center)
         }
     }
 }

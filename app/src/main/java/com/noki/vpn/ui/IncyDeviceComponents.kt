@@ -1,5 +1,9 @@
 package com.noki.vpn.ui
 
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.material3.Text
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
@@ -10,22 +14,12 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PersistableBundle
 import androidx.activity.ComponentActivity
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -34,9 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
@@ -44,8 +36,6 @@ import androidx.lifecycle.LifecycleOwner
 import com.styropyr0.prismal.sources.PrismalGlassLayer
 import com.noki.vpn.IncyDevicesUiState
 import com.noki.vpn.data.AppLanguage
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import com.noki.vpn.data.BackendIncyDevice
 import java.util.concurrent.atomic.AtomicLong
 import java.util.UUID
@@ -73,8 +63,8 @@ internal fun IncyDevicesSection(
     ) {
         DevicesText(
             text = "INCY",
-            fontSize = 12f,
-            lineHeight = 14.4f,
+            fontSize = 14f,
+            lineHeight = 18f,
             color = DevicesTextSecondary,
             scale = scale,
             modifier = Modifier.fillMaxWidth(),
@@ -136,23 +126,14 @@ private fun IncyAddDeviceCard(
         scale = scale,
         backdrop = backdrop,
         liveGlassEnabled = liveGlassEnabled,
-        contentAlignment = Alignment.Center,
         onClick = onClick,
     ) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(devicesDp(10f, scale)),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            DevicesText("+", 22f, 22f, DevicesAccentPrimary, scale, Modifier)
-            DevicesText(
-                tr(language, "Добавить устройство", "Add device"),
-                15f,
-                18f,
-                DevicesTextPrimary,
-                scale,
-                Modifier,
-            )
-        }
+        DevicesText(
+            tr(language, "Добавить устройство в сторонний клиент", "Add device to a third-party client"),
+            16f, 20f, DevicesTextPrimary, scale, Modifier,
+            maxLines = 2,
+            textAlign = TextAlign.Center,
+        )
     }
 }
 
@@ -179,12 +160,11 @@ private fun IncyDeviceRow(
                 scale = scale,
                 elevationDp = 8f,
                 shadowAlpha = if (liveGlassEnabled) 0.05f else NokiUiKitPolicy.simpleSurfaceShadowAlpha,
-                        blurAndLensEnabled = false,
-                        backdropShadowsEnabled = false,
-                        dropShadowRadiusDp = 4f,
-                surfaceColor = DevicesBgLighter.copy(alpha = 0.80f),
+                backdropShadowsEnabled = false,
+                dropShadowRadiusDp = 4f,
+                surfaceColor = NokiGlassTint,
             )
-            .clickable(onClick = onClick)
+            .nokiClick(shape = shape, onClick = onClick)
             .padding(horizontal = devicesDp(20f, scale)),
         horizontalArrangement = Arrangement.spacedBy(devicesDp(15f, scale)),
         verticalAlignment = Alignment.CenterVertically,
@@ -193,10 +173,11 @@ private fun IncyDeviceRow(
         DeviceInfo(
             title = device.name,
             subtitle = subtitle,
-            titleFontSize = 18f,
+            titleFontSize = 16f,
             scale = scale,
             modifier = Modifier.weight(1f),
         )
+        NokiChevron()
     }
 }
 
@@ -204,9 +185,6 @@ private fun IncyDeviceRow(
 internal fun IncyDeviceDialogs(
     state: IncyDevicesUiState,
     language: AppLanguage,
-    scale: Float,
-    backdrop: PrismalGlassLayer?,
-    liveGlassEnabled: Boolean,
     onNameChanged: (String) -> Unit,
     onMove: () -> Unit,
     onCreate: () -> Unit,
@@ -223,249 +201,62 @@ internal fun IncyDeviceDialogs(
         1 -> state.v2raynSubscriptionUrl?.value
         else -> state.importLink?.value
     }
+    val enabled = !state.isLoading
     if (state.isCreateDialogVisible) {
-        IncyDeviceDialogSurface(
+        DevicesDialog(
             title = tr(language, "Новое устройство INCY", "New INCY device"),
-            scale = scale,
-            backdrop = backdrop,
-            liveGlassEnabled = liveGlassEnabled,
-            onDismiss = onDismiss,
+            language = language, confirmText = tr(language, "Создать", "Create"),
+            confirmEnabled = state.nameInput.isNotBlank(), isLoading = state.isLoading,
+            error = state.error, onDismiss = onDismiss, onConfirm = onCreate,
         ) {
-            SettingsCompactInputField(
-                value = state.nameInput,
-                onValueChange = onNameChanged,
-                placeholder = tr(language, "Название устройства", "Device name"),
-                scale = scale,
-                backgroundColor = DevicesBgSoft,
-                enabled = !state.isLoading,
-            )
-            IncyDialogError(state.error, scale)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(devicesDp(10f, scale)),
-            ) {
-                DevicesDialogButton(
-                    text = tr(language, "Отмена", "Cancel"),
-                    scale = scale,
-                    isPrimary = false,
-                    enabled = !state.isLoading,
-                    modifier = Modifier.weight(1f),
-                    onClick = onDismiss,
-                )
-                DevicesDialogButton(
-                    text = tr(language, "Создать", "Create"),
-                    scale = scale,
-                    isPrimary = false,
-                    enabled = state.nameInput.isNotBlank() && !state.isLoading,
-                    modifier = Modifier.weight(1f),
-                    onClick = onCreate,
-                )
-            }
+            DeviceNameField(language, state.nameInput, onNameChanged, enabled = enabled)
         }
-    }
-    if (state.isManageDialogVisible) {
-        IncyDeviceDialogSurface(
-            title = "INCY",
-            scale = scale,
-            backdrop = backdrop,
-            liveGlassEnabled = liveGlassEnabled,
-            onDismiss = onDismiss,
-        ) {
-            val selectedDevice = state.devices.firstOrNull { it.id == state.selectedDeviceId }
-            DevicesDialogButton(
-                text = tr(language, if (selectedDevice?.trafficPool == "shared") "В основные устройства" else "В доп. устройства", if (selectedDevice?.trafficPool == "shared") "Move to primary devices" else "Move to additional devices"),
-                scale = scale,
-                isPrimary = false,
-                enabled = selectedDevice != null && !state.isLoading,
-                modifier = Modifier.fillMaxWidth(),
-                onClick = onMove,
-                leadingIcon = Icons.AutoMirrored.Rounded.ArrowForward,
-            )
-            SettingsCompactInputField(
-                value = state.nameInput,
-                onValueChange = onNameChanged,
-                placeholder = tr(language, "Название устройства", "Device name"),
-                scale = scale,
-                backgroundColor = DevicesBgSoft,
-                enabled = !state.isLoading,
+    } else if (state.isManageDialogVisible) {
+        val device = state.devices.firstOrNull { it.id == state.selectedDeviceId }
+        var confirmingRemoval by remember(device?.id) { mutableStateOf(false) }
+        if (confirmingRemoval && device != null && enabled) {
+            ConfirmDeviceRemoval(device.name, language, onDismiss = { confirmingRemoval = false },
+                onConfirm = { confirmingRemoval = false; onDelete() })
+            return
+        }
+        val shape = NokiUiKitPolicy.actionShape
+        NokiSheet(tr(language, "Устройство INCY", "INCY device"), language, onDismiss) {
+            DeviceNameField(language, state.nameInput, onNameChanged, enabled = enabled, onSave = onRename)
+            SettingsDialogButton(
+                text = if (device?.trafficPool == "shared") tr(language, "В основные устройства", "Move to primary devices")
+                    else tr(language, "В доп. устройства", "Move to additional devices"),
+                scale = 1f, isDanger = false, enabled = enabled && device != null,
+                modifier = Modifier.fillMaxWidth(), shape = shape, onClick = onMove,
             )
             if (state.v2raynSubscriptionUrl != null) {
                 GlassSegmentedControl(
-                    labels = listOf("INCY", "v2rayN"),
-                    selectedIndex = selectedLinkIndex,
-                    onSelectedIndexChanged = { selectedLinkIndex = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = !state.isLoading,
-                    containerHeight = devicesDp(42f, scale),
-                    capsulePadding = devicesDp(4f, scale),
-                    lensRefractionHeight = devicesDp(4f, scale),
-                    lensRefractionAmount = devicesDp(6f, scale),
-                    chromaticAberration = false,
-                    liveGlassEnabled = false,
-                    depthEffectEnabled = false,
+                    labels = listOf("INCY", "v2rayN"), selectedIndex = selectedLinkIndex,
+                    onSelectedIndexChanged = { selectedLinkIndex = it }, modifier = Modifier.fillMaxWidth(),
+                    enabled = enabled, containerHeight = 48.dp, capsulePadding = 4.dp, cornerRadius = 16.dp,
+                    accented = true, liveGlassEnabled = false,
+                    labelFontSize = 14.sp, labelLineHeight = 19.sp,
                 )
             }
             activeConnectionLink?.let { link ->
-                ConnectionQrBlock(
-                    link = link,
-                    label = if (selectedLinkIndex == 1) {
-                        tr(language, "Ссылка подписки v2rayN", "v2rayN subscription link")
-                    } else {
-                        tr(language, "Ссылка подключения INCY", "INCY connection link")
-                    },
-                    scale = scale,
-                )
+                val label = if (selectedLinkIndex == 1) tr(language, "Ссылка подписки v2rayN", "v2rayN subscription link")
+                    else tr(language, "Ссылка подключения INCY", "INCY connection link")
+                Text(label, Modifier.fillMaxWidth(), color = NokiTextPrimary, fontSize = 15.sp,
+                    textAlign = TextAlign.Center)
+                DeviceQrCode(link, label, language)
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(devicesDp(10f, scale)),
-            ) {
-                DevicesDialogButton(
-                    text = tr(language, "Сохранить", "Save"),
-                    scale = scale,
-                    isPrimary = false,
-                    enabled = state.nameInput.isNotBlank() && !state.isLoading,
-                    modifier = Modifier.weight(1f),
-                    onClick = onRename,
-                )
-                DevicesDialogButton(
-                    text = tr(language, "Копировать", "Copy"),
-                    scale = scale,
-                    isPrimary = false,
-                    enabled = activeConnectionLink != null && !state.isLoading,
-                    modifier = Modifier.weight(1f),
-                    onClick = { activeConnectionLink?.let { copyIncy(context, it) } },
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(devicesDp(10f, scale)),
-            ) {
-                DevicesDialogButton(
-                    text = tr(language, "Перевыпустить", "Reissue"),
-                    scale = scale,
-                    isPrimary = false,
-                    enabled = !state.isLoading,
-                    modifier = Modifier.weight(1f),
-                    onClick = onReissue,
-                )
-                DevicesDialogButton(
-                    text = tr(language, "Удалить", "Delete"),
-                    scale = scale,
-                    isPrimary = true,
-                    enabled = !state.isLoading,
-                    modifier = Modifier.weight(1f),
-                    onClick = onDelete,
-                )
-            }
-            IncyDialogError(state.error, scale)
-        }
-    }
-}
-
-@Composable
-private fun ConnectionQrBlock(
-    link: String,
-    label: String,
-    scale: Float,
-) {
-    val bitmap = remember(link) { qrPayloadBitmap(link, 512) }
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(devicesDp(8f, scale)),
-    ) {
-        Image(
-            bitmap = bitmap,
-            contentDescription = label,
-            modifier = Modifier
-                .size(devicesDp(176f, scale))
-                .background(Color.White)
-                .padding(devicesDp(8f, scale)),
-        )
-        DevicesText(
-            text = label,
-            fontSize = 11f,
-            lineHeight = 14f,
-            color = DevicesTextSecondary,
-            scale = scale,
-            modifier = Modifier.fillMaxWidth(),
-            textAlign = TextAlign.Center,
-            maxLines = 2,
-        )
-    }
-}
-
-@Composable
-private fun IncyDeviceDialogSurface(
-    title: String,
-    scale: Float,
-    backdrop: PrismalGlassLayer?,
-    liveGlassEnabled: Boolean,
-    onDismiss: () -> Unit,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.28f))
-            .imePadding()
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onDismiss,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        val shape = RoundedCornerShape(devicesDp(24f, scale))
-        Column(
-            modifier = Modifier
-                .width(devicesDp(330f, scale))
-                .nokiSettingsPanelGlassSurface(
-                    shape = shape,
-                    backdrop = backdrop,
-                    liveGlassEnabled = liveGlassEnabled,
-                    scale = scale,
-                    elevationDp = 16f,
-                    shadowAlpha = 0.32f,
-                    surfaceColor = DevicesBgLighter.copy(alpha = 0.90f),
-                )
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
-                )
-                .padding(devicesDp(20f, scale)),
-            verticalArrangement = Arrangement.spacedBy(devicesDp(18f, scale)),
-            horizontalAlignment = Alignment.Start,
-        ) {
-            DevicesText(
-                text = title,
-                fontSize = 18f,
-                lineHeight = 22f,
-                color = DevicesTextPrimary,
-                scale = scale,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.fillMaxWidth(),
-                maxLines = 2,
+            state.error?.takeIf { it.isNotBlank() }?.let { Text(it, color = DevicesError, fontSize = 13.sp) }
+            NokiActionButton(
+                text = tr(language, "Копировать", "Copy"), enabled = enabled && activeConnectionLink != null,
+                onClick = { activeConnectionLink?.let { copyIncy(context, it) } },
             )
-            content()
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                SettingsDialogButton(tr(language, "Перевыпустить", "Reissue"), 1f, isDanger = false,
+                    modifier = Modifier.weight(1f), enabled = enabled, shape = shape, onClick = onReissue)
+                SettingsDialogButton(tr(language, "Удалить", "Delete"), 1f, isDanger = true,
+                    modifier = Modifier.weight(1f), enabled = enabled && device != null, shape = shape,
+                    onClick = { confirmingRemoval = true })
+            }
         }
-    }
-}
-
-@Composable
-private fun IncyDialogError(error: String?, scale: Float) {
-    error?.takeIf { it.isNotBlank() }?.let { message ->
-        DevicesText(
-            text = message,
-            fontSize = 12f,
-            lineHeight = 15f,
-            color = DevicesError,
-            scale = scale,
-            modifier = Modifier.fillMaxWidth(),
-            maxLines = 3,
-        )
     }
 }
 

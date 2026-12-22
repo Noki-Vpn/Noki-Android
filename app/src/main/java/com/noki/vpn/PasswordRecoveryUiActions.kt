@@ -211,8 +211,8 @@ internal fun AppUiRuntime.submitPasswordRecovery() {
     when (val transition = AccountRecoveryStateReducer.submit(
         current = uiState,
         language = language,
-        isValidEmail = ::isValidEmailAddress,
     )) {
+        AccountRecoveryStateReducer.SubmitTransition.RequestCode -> requestPasswordRecoveryCode()
         is AccountRecoveryStateReducer.SubmitTransition.UpdateState -> uiState = transition.state
         is AccountRecoveryStateReducer.SubmitTransition.VerifyCode -> {
             val key = "verify:${transition.form.email.trim()}:${transition.form.verificationCode.trim()}"

@@ -30,8 +30,8 @@ object ConnectedWatchdogPolicy {
     ): Boolean = captured == current
 
     const val CHECK_INTERVAL_MS = 60_000L
-    const val WAKE_FAILURE_RETRY_MS = 2_000L
-    const val PROBE_AFTER_IDLE_MS = 120_000L
+    const val INTERACTIVE_CHECK_INTERVAL_MS = 20_000L
+    const val FAILURE_RETRY_MS = 2_000L
     const val RECOVERY_WINDOW_MS = 10 * 60_000L
     const val MAX_RECOVERIES_IN_WINDOW = 3
 
@@ -127,8 +127,9 @@ object ConnectedWatchdogPolicy {
 
     fun probeScheduleDecision(
         millisSinceHealthy: Long,
+        intervalMillis: Long = CHECK_INTERVAL_MS,
     ): TrafficDecision {
-        return if (millisSinceHealthy < PROBE_AFTER_IDLE_MS) {
+        return if (millisSinceHealthy < intervalMillis) {
             TrafficDecision.Healthy
         } else {
             TrafficDecision.Probe

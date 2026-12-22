@@ -297,6 +297,35 @@ class VpnSettingsTransactionPolicyTest {
     }
 
     @Test
+    fun sessionUsingCachedDeviceDoesNotOverwriteNewRoleDuringRecovery() {
+        val previous = DefaultStoredSettingsFactory.create().copy(
+            backendDeviceId = "device", backendDeviceAccessRole = "owner",
+        )
+        val selected = previous.copy(profile = previous.profile.copy(host = "new.example"))
+        val persisted = previous.copy(backendDeviceAccessRole = "invited")
+        val merged = VpnSettingsTransactionPolicy.mergeRuntimeOwnedFields(previous, selected, persisted)
+        assertEquals("invited", merged.backendDeviceAccessRole)
+        assertEquals(selected.profile, merged.profile)
+        val differentDevice = selected.copy(backendDeviceId = "registered")
+        val registered = VpnSettingsTransactionPolicy.mergeRuntimeOwnedFields(previous, differentDevice, persisted)
+        assertEquals("owner", registered.backendDeviceAccessRole)
+        assertEquals("registered", registered.backendDeviceId)
+    }
+
+    @Test
+    fun rollbackRestoresTransportWithoutRollingBackAccount() {
+        val old = DefaultStoredSettingsFactory.create().copy(backendDeviceId = "old", backendDeviceAccessRole = "owner")
+        val updated = old.copy(
+            backendDeviceId = "active", backendDeviceAccessRole = "invited",
+            userProfile = old.userProfile.copy(selectedPlanCodeRaw = "free-new"),
+        )
+        val result = VpnSettingsTransactionPolicy.commitRuntimeCandidate(
+            updated, old, updated, VpnSettingsTransactionPolicy.Result.RolledBack, updated,
+        )
+        assertEquals(updated, result.persisted)
+    }
+
+    @Test
     fun runtimeCommitPreservesUserSettingsSavedWhileCandidateWasPreparing() {
         val previous = DefaultStoredSettingsFactory.create()
         val candidate = previous.copy(

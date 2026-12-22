@@ -1,5 +1,6 @@
 package com.noki.vpn.ui
 
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ProvideTextStyle
@@ -19,6 +20,40 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
 import com.noki.vpn.R
 import com.noki.vpn.data.AccentPalette
+
+internal val NokiTextPrimary = Color(0xFFF4FBFF)
+internal val NokiTextSecondary = Color(0xFFC6CDCA)
+internal val NokiTextMuted = Color(0xFFB4BCB9)
+internal val NokiBgBase = Color(0xFF141414)
+internal val NokiBgLighter = Color(0xFF252625)
+internal val NokiSimplePanel = Color(0xFF262626)
+internal val NokiBgSoft = Color(0xFF2D2E2D)
+internal val NokiAccentPrimary = Color(AccentPalette.GREEN.argb)
+internal val NokiSegmentTrack = Color(0xFF1B1D1C)
+internal val NokiOnAccent = Color.White
+// Hairlines separate content. Interactive outlines must remain visible on frosted glass.
+internal val NokiStroke = Color(0xFF414644)
+internal val NokiControlOutline = Color(0xFF939F9C)
+internal val NokiControlSelected = NokiAccentPrimary.copy(alpha = .14f)
+internal val NokiError = Color(0xFFFFA1A1)
+internal val NokiPanoramaBlur = 16.dp
+internal val NokiPanoramaShade = NokiBgBase.copy(alpha = .63f)
+internal val NokiGlassTint = Color(0x26878787)
+internal val NokiGlassStroke = Color(0x10FFFFFF)
+
+internal fun nokiActionFill(primary: Boolean, enabled: Boolean, danger: Boolean = false): Color = when {
+    !enabled -> NokiBgSoft
+    danger -> NokiError.copy(alpha = .14f)
+    primary -> NokiAccentPrimary
+    else -> NokiBgSoft
+}
+
+internal fun nokiActionText(primary: Boolean, enabled: Boolean, danger: Boolean = false): Color = when {
+    !enabled -> NokiTextMuted
+    danger -> NokiError
+    primary -> NokiOnAccent
+    else -> NokiTextPrimary
+}
 
 internal val ManropeFontFamily = FontFamily(
     Font(R.font.manrope_regular, FontWeight.Normal),
@@ -52,18 +87,17 @@ fun NokiTheme(
     accentPalette: AccentPalette = AccentPalette.GREEN,
     content: @Composable () -> Unit,
 ) {
-    val accent = Color(accentPalette.argb)
-    val scheme = darkScheme(accent)
+    val scheme = darkScheme(Color(accentPalette.argb))
     val currentDensity = LocalDensity.current
     val configuration = LocalConfiguration.current
-    val typographyScale = minOf(
+    val typographyScale = if (configuration.isNokiTv) 1f else minOf(
         configuration.screenWidthDp / 412f,
         configuration.screenHeightDp / 917f,
     ).coerceIn(0.84f, 1f)
     val typography = NokiTypography.scaled(typographyScale)
     CompositionLocalProvider(
         LocalDensity provides Density(
-            density = currentDensity.density,
+            density = currentDensity.density * configuration.tvLayoutScale,
             fontScale = 1f,
         ),
     ) {
@@ -71,10 +105,9 @@ fun NokiTheme(
             colorScheme = scheme,
             typography = typography,
         ) {
-            ProvideTextStyle(
-                value = typography.bodyMedium,
-                content = content,
-            )
+            ProvideTextStyle(value = typography.bodyMedium) {
+                NokiModalHost(content)
+            }
         }
     }
 }
@@ -114,19 +147,20 @@ private fun TextUnit.scaled(scale: Float): TextUnit {
 private fun darkScheme(accent: Color): ColorScheme {
     return darkColorScheme(
         primary = accent,
-        onPrimary = Color(0xFF07111A),
-        secondary = Color(0xFF8CC8FF),
-        onSecondary = Color(0xFF07111A),
-        tertiary = Color(0xFF42D6A4),
-        background = Color(0xFF07111A),
-        onBackground = Color(0xFFF4FBFF),
-        surface = Color(0xFF0D1B2A),
-        onSurface = Color(0xFFF4FBFF),
-        surfaceVariant = Color(0xFF132635),
-        onSurfaceVariant = Color(0xFF9FB6C5),
-        outline = Color(0x14FFFFFF),
-        outlineVariant = Color(0x336E8797),
-        error = Color(0xFFFF6B6B),
-        onError = Color.White,
+        onPrimary = NokiOnAccent,
+        secondary = NokiAccentPrimary,
+        onSecondary = NokiOnAccent,
+        tertiary = NokiAccentPrimary,
+        onTertiary = NokiOnAccent,
+        background = NokiBgBase,
+        onBackground = NokiTextPrimary,
+        surface = NokiBgLighter,
+        onSurface = NokiTextPrimary,
+        surfaceVariant = NokiBgSoft,
+        onSurfaceVariant = NokiTextSecondary,
+        outline = NokiControlOutline,
+        outlineVariant = NokiStroke,
+        error = NokiError,
+        onError = NokiBgBase,
     )
 }

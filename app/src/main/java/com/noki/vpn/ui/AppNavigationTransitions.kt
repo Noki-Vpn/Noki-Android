@@ -20,15 +20,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.runtime.LaunchedEffect
 import com.noki.vpn.AppDestination
-import com.styropyr0.prismal.drawPlainPrismalGlass
-import com.styropyr0.prismal.effects.prismalBlur
-import com.styropyr0.prismal.effects.prismalAGSLShaderEffect
 
 internal enum class SharedDestinationVisibility {
     Precomposing,
@@ -108,7 +104,7 @@ private fun DrawScope.drawProgressiveBottomDim() {
         brush = Brush.verticalGradient(
             colorStops = arrayOf(
                 0f to Color.Black.copy(alpha = 0f),
-                0.30f to Color.Black.copy(alpha = 0.20f),
+                0.30f to NokiBgBase.copy(alpha = 0.48f),
                 1f to Color.Black.copy(alpha = 0.84f),
             ),
             startY = 0f,
@@ -120,44 +116,9 @@ private fun DrawScope.drawProgressiveBottomDim() {
 }
 
 @Composable
-internal fun ProgressiveBottomBlur(
-    modifier: Modifier,
-    backdrop: com.styropyr0.prismal.PrismalBackdrop,
-    scale: Float,
-    liveGlassEnabled: Boolean,
-) {
-    val effectModifier = if (liveGlassEnabled) {
-        modifier.drawPlainPrismalGlass(
-            backdrop = backdrop,
-            shape = { RectangleShape },
-            effects = {
-                prismalBlur(NokiUiKitPolicy.bottomProgressiveBlurRadiusDp * scale)
-                prismalAGSLShaderEffect(
-                    key = "NokiBottomProgressiveBlurAlphaMask",
-                    shaderString = """
-                        uniform shader content;
-                        uniform float2 size;
-
-                        half4 main(float2 coord) {
-                            float blurAlpha = smoothstep(0.0, size.y * 0.28, coord.y) * 0.72;
-                            return content.eval(coord) * blurAlpha;
-                        }
-                    """.trimIndent(),
-                    uniformShaderName = "content",
-                ) {
-                    setFloatUniform("size", size.width, size.height)
-                }
-            },
-            onDrawSurface = {
-                drawProgressiveBottomDim()
-            },
-        )
-    } else {
-        modifier.drawBehind { drawProgressiveBottomDim() }
-    }
-    Box(
-        modifier = effectModifier,
-    )
+internal fun BottomNavigationShade(modifier: Modifier) {
+    // The capsule samples and blurs the actual content. Only a fade is needed outside it.
+    Box(modifier.drawBehind { drawProgressiveBottomDim() })
 }
 
 internal fun AppDestination.isSharedNavigationDestination(): Boolean {

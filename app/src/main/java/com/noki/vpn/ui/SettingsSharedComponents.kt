@@ -57,15 +57,6 @@ internal fun settingsCleanPlanTitle(value: String): String {
         .replaceFirstChar { char -> char.titlecase(Locale.ROOT) }
 }
 
-internal fun settingsPlanBadgeFontSize(title: String): Float {
-    return when {
-        title.length > 10 -> 12f
-        title.length > 8 -> 13f
-        title.length > 6 -> 14f
-        else -> 18f
-    }
-}
-
 internal fun settingsPlanColor(plan: PlanSummary?): Color? {
     val raw = plan?.badgeColor?.trim()?.takeIf { it.isNotBlank() } ?: return null
     val hex = raw.removePrefix("#")

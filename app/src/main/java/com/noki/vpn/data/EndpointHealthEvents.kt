@@ -3,6 +3,7 @@ package com.noki.vpn.data
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import okio.ByteString.Companion.encodeUtf8
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -144,6 +145,8 @@ object EndpointHealthEvents {
 }
 
 private val endpointHealthFlushMutex = Mutex()
+// Reporters share the queue and lock. Do not retry a rejected credential on every candidate.
+private var rejectedHealthTokenDigest: okio.ByteString? = null
 
 class EndpointHealthEventReporter(
     private val store: EndpointHealthEventStore,
@@ -203,8 +206,11 @@ class EndpointHealthEventReporter(
             val batch = queue.take(EndpointHealthEvents.MAX_BATCH_SIZE)
             val latest = currentSettings(settings) ?: return@withLock
             if (!AppDiagnosticLogPolicy.shouldUploadAutomatically(latest.advancedSettings)) return@withLock
+            val digest = token.encodeUtf8().sha256()
+            if (digest == rejectedHealthTokenDigest) return@withLock
             try {
                 upload(token, batch)
+                rejectedHealthTokenDigest = null
                 store.updateEndpointHealthEventQueue { current ->
                     if (currentSettings(settings) != null && current.take(batch.size) == batch) {
                         current.drop(batch.size)
@@ -212,6 +218,8 @@ class EndpointHealthEventReporter(
                 }
             } catch (error: CancellationException) {
                 throw error
+            } catch (error: BackendException) {
+                if (error.statusCode == 401) rejectedHealthTokenDigest = digest
             } catch (_: Throwable) {}
         }
     }

@@ -64,7 +64,7 @@ object VpnSettingsTransactionPolicy {
         val desiredSelectionChanged = candidateBecameStale(preparationBaseline, persisted)
         val stale = result == Result.Accepted && desiredSelectionChanged
         val selected = committed(previousRuntime, candidate, result)
-        val merged = mergeRuntimeOwnedFields(preparationBaseline, selected, persisted)
+        val merged = mergeRuntimeOwnedFields(preparationBaseline, selected, persisted, result == Result.Accepted)
         return RuntimeCommitOutcome(
             persisted = merged,
             runtime = when {
@@ -156,14 +156,18 @@ object VpnSettingsTransactionPolicy {
         previous: StoredSettings,
         selected: StoredSettings,
         persisted: StoredSettings,
+        acceptSession: Boolean = true,
     ): StoredSettings {
         if (candidateBecameStale(previous, persisted)) return persisted
+        // Keep the latest account data when restoring an older route.
+        val session = if (acceptSession) selected else persisted
+        val sameDevice = persisted.backendDeviceId.isNotBlank() && session.backendDeviceId == persisted.backendDeviceId
         return persisted.copy(
             profile = selected.profile,
             endpointOptions = selected.endpointOptions,
             userProfile = persisted.userProfile.copy(
-                selectedPlanCode = selected.userProfile.selectedPlanCode,
-                selectedPlanCodeRaw = selected.userProfile.selectedPlanCodeRaw,
+                selectedPlanCode = session.userProfile.selectedPlanCode,
+                selectedPlanCodeRaw = session.userProfile.selectedPlanCodeRaw,
                 selectedServerCode = selected.userProfile.selectedServerCode,
                 actualCountryCode = selected.userProfile.actualCountryCode,
             ),
@@ -171,9 +175,10 @@ object VpnSettingsTransactionPolicy {
                 manualEndpointCode = selected.advancedSettings.manualEndpointCode,
                 manualEndpointGroupKey = selected.advancedSettings.manualEndpointGroupKey,
             ),
-            backendDeviceKey = selected.backendDeviceKey,
-            backendDeviceId = selected.backendDeviceId,
-            backendDeviceAccessRole = selected.backendDeviceAccessRole,
+            backendDeviceKey = session.backendDeviceKey,
+            backendDeviceId = session.backendDeviceId,
+            // Existing-device sessions can carry the cached role from before a bootstrap refresh.
+            backendDeviceAccessRole = if (sameDevice) persisted.backendDeviceAccessRole else session.backendDeviceAccessRole,
         )
     }
 }

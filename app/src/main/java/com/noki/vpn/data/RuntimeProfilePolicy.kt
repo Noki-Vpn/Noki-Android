@@ -29,8 +29,14 @@ object RuntimeProfilePolicy {
 
     fun profileAfterServerSelection(profile: VlessProfile): VlessProfile = profile.withoutRuntimeCredentials()
 
+    fun withoutAccountSession(settings: StoredSettings): StoredSettings = settings.copy(
+        profile = profileAfterServerSelection(settings.profile),
+        endpointOptions = emptyList(),
+    )
+
     fun normalize(settings: StoredSettings): StoredSettings {
         val selected = normalizeRouteSelection(settings)
+        if (!selected.isAuthenticated) return withoutAccountSession(selected)
         if (selected.advancedSettings.ruRelayEnabled) return selected
         return selected.copy(
             profile = profileAfterProtocolChange(
@@ -86,6 +92,7 @@ object RuntimeProfilePolicy {
             vpnUsername = "",
             nokinvToken = "",
             nokinvCredentialGeneration = 0,
+            ipv6EgressAvailable = false,
             serverName = "",
             requestHost = "",
             path = "",
@@ -116,6 +123,7 @@ object RuntimeProfilePolicy {
             vpnUsername = "",
             nokinvToken = "",
             nokinvCredentialGeneration = 0,
+            ipv6EgressAvailable = false,
             serverName = "",
             requestHost = "",
             path = "",

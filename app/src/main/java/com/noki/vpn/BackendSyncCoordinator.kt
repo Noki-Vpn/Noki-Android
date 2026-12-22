@@ -101,7 +101,10 @@ internal class BackendSyncCoordinator(
             locations = mapped.locations,
             plans = mapped.plans,
             profile = mapped.profile,
-            currentDeviceAccessRole = mapped.currentDeviceAccessRole,
+            // A stale or blank key can also match another entry. Use the device validated above.
+            currentDeviceAccessRole = currentDevice.accessRole.ifBlank {
+                request.previousDeviceAccessRole.ifBlank { "invited" }
+            },
             androidUpdate = androidUpdate.await(),
             ruForeignNodes = ruForeignNodes.await(),
         )

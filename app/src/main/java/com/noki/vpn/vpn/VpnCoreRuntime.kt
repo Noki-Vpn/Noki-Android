@@ -7,8 +7,9 @@ internal interface VpnCoreRuntime {
 
     fun invalidateDns(): Boolean = false
 
-    fun updateYoutubeEndpoint(config: String): Boolean = false
-    fun prepareYoutubeProbe(): VpnReadinessProbe? = null
+    fun updateYoutubeEndpoint(config: String, force: Boolean = false): Boolean = false
+    fun prepareYoutubeProbe(quic: Boolean): VpnReadinessProbe? = null
+    fun youtubeStalledTransports(): Int = 0
 
     fun wake()
 

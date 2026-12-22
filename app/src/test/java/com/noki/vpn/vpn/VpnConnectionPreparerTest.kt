@@ -57,6 +57,7 @@ class VpnConnectionPreparerTest {
         suspend fun prepare() = coordinator.prepareInAdvance("prepared-test", settings, emptyList())
         suspend fun connect(input: StoredSettings = settings, token: String = "prepared-test") = coordinator.resolveStart(token, input, emptyList(), false)
         prepare(); prepare(); assertEquals(1, calls)
+        clock += 59_999
         val refreshedUi = settings.copy(
             userProfile = settings.userProfile.copy(trafficUsedGb = 12.0, sharedTrafficUsedGb = 1.0,
                 trialTrafficRemainingGb = 2.0, avatarUri = "https://example.invalid/avatar"),
@@ -67,7 +68,7 @@ class VpnConnectionPreparerTest {
         assertEquals(refreshedUi.personalizationSettings, ready.result.settings.personalizationSettings)
         assertEquals(1, calls)
         connect(); assertEquals(2, calls)
-        prepare(); clock += 60_001; connect(); assertEquals(4, calls)
+        prepare(); clock += 60_000; connect(); assertEquals(4, calls)
         prepare(); network = "mobile/prepared-test"; connect(); assertEquals(6, calls)
         prepare(); connect(token = "another-account-token"); assertEquals(8, calls)
         prepare(); connect(settings.copy(advancedSettings = settings.advancedSettings.copy(killSwitchEnabled = true)))
@@ -89,7 +90,7 @@ class VpnConnectionPreparerTest {
                 platform = "android", accessRole = "owner", isActive = true, lastSeenAt = null)
             com.noki.vpn.data.VpnSessionCoordinator.Result(input, session, device,
                 com.noki.vpn.data.EndpointSelector.EndpointSelectionResult(input.profile, "lv-1", ""))
-        }, networkSignature = { "wifi/in-flight" })
+        }, networkSignature = { "wifi/in-flight" }, nowMillis = { 1_000L })
         val warmup = async(start = CoroutineStart.UNDISPATCHED) {
             coordinator.prepareInAdvance("in-flight-test", settings, emptyList())
         }

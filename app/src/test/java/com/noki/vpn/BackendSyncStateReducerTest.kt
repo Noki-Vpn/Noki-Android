@@ -3,11 +3,13 @@ package com.noki.vpn
 import com.noki.vpn.data.AdvancedSettings
 import com.noki.vpn.data.AppFilterMode
 import com.noki.vpn.data.AppInfo
+import com.noki.vpn.data.DefaultStoredSettingsFactory
 import com.noki.vpn.data.DeviceSession
 import com.noki.vpn.data.GlassMode
 import com.noki.vpn.data.PersonalizationSettings
 import com.noki.vpn.data.RuForeignNode
 import com.noki.vpn.data.SecuritySettings
+import com.noki.vpn.data.ServerSelectionMode
 import com.noki.vpn.data.UserProfile
 import com.noki.vpn.data.VlessProfile
 import com.noki.vpn.data.VpnEndpointOption
@@ -128,6 +130,57 @@ class BackendSyncStateReducerTest {
         val disconnected = BackendSyncStateReducer.apply(active.copy(connectionState = VpnConnectionState.DISCONNECTED), patch)
         assertEquals(patch.userProfile, disconnected.userProfile)
         assertEquals(patch.profile, disconnected.profile)
+    }
+
+    @Test
+    fun lateRefreshKeepsNewSelectionAndAcceptsCurrentPermissionsAcrossRecovery() {
+        val requested = AppUiState(userProfile = UserProfile(selectedCountryCode = "LV"))
+        val patch = backendPatch(AndroidUpdateUiState()).copy(
+            userProfile = requested.userProfile.copy(selectedPlanCodeRaw = "plus-new"),
+            currentDeviceAccessRole = "invited",
+        )
+        for (connection in VpnConnectionState.entries) {
+            val latest = requested.copy(
+                connectionState = connection,
+                userProfile = requested.userProfile.copy(
+                    serverSelectionMode = ServerSelectionMode.SERVER,
+                    selectedCountryCode = "NL", selectedNodeId = "new-node",
+                    selectedServerCode = "", actualCountryCode = "",
+                ),
+                profile = VlessProfile(),
+            )
+            val merged = BackendSyncStateReducer.apply(latest, patch, requested = requested)
+            assertEquals(latest.userProfile.copy(selectedPlanCodeRaw = "plus-new"), merged.userProfile)
+            assertEquals(latest.profile, merged.profile)
+            assertEquals("invited", merged.currentDeviceAccessRole)
+        }
+    }
+
+    @Test
+    fun accountRefreshPersistsPlanAndRoleWithoutRollingBackTheServicesRoute() {
+        val latest = DefaultStoredSettingsFactory.create().copy(
+            backendDeviceId = "device",
+            backendDeviceAccessRole = "owner",
+            userProfile = UserProfile(backendUserId = "account", selectedServerCode = "new", actualCountryCode = "NL"),
+            profile = VlessProfile(endpointCode = "new"),
+            endpointOptions = listOf(VpnEndpointOption(code = "new")),
+        )
+        val state = AppUiState(
+            currentDeviceAccessRole = "invited",
+            userProfile = latest.userProfile.copy(
+                selectedServerCode = "old", actualCountryCode = "LV", selectedPlanCodeRaw = "free-new",
+            ),
+        )
+        val persisted = BackendSyncStateReducer.mergeAccount(latest, state, "device")
+        assertEquals(latest.copy(
+            backendDeviceAccessRole = "invited",
+            userProfile = latest.userProfile.copy(selectedPlanCodeRaw = "free-new"),
+        ), persisted)
+        assertEquals(latest, BackendSyncStateReducer.mergeAccount(latest, state, "other"))
+        val restored = applyRuntimeOwnedSettingsSnapshot(state, persisted)
+        assertEquals("invited", restored.currentDeviceAccessRole)
+        assertEquals("free-new", restored.userProfile.selectedPlanCodeRaw)
+        assertEquals("new", restored.profile.endpointCode)
     }
 
     @Test

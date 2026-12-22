@@ -2,8 +2,10 @@ package com.noki.vpn.vpn
 
 import com.noki.vpn.data.EndpointRankingPolicy
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -89,6 +91,37 @@ class AndroidUnderlyingNetworkSourceTest {
     }
 
     @Test
+    fun `resolver changes update the DNS signature without exposing identities in diagnostics`() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val connectivity = shadowOf(context.getSystemService(android.net.ConnectivityManager::class.java))
+        connectivity.clearAllNetworks()
+        val wifi = physicalNetwork(connectivity, 101, wifi = true, validated = true)
+        val source = AndroidUnderlyingNetworkSource(context)
+        fun snapshot(ip: String, host: String): UnderlyingNetworkSnapshot {
+            val links = android.net.LinkProperties().apply {
+                javaClass.getDeclaredMethod("addDnsServer", java.net.InetAddress::class.java)
+                    .invoke(this, java.net.InetAddress.getByName(ip))
+                javaClass.getDeclaredMethod("setPrivateDnsServerName", String::class.java)
+                    .invoke(this, host)
+            }
+            connectivity.setLinkProperties(wifi, links)
+            return checkNotNull(source.currentSnapshot())
+        }
+
+        val first = snapshot("192.0.2.53", "one.example")
+        val changedIp = snapshot("192.0.2.54", "one.example")
+        val changedName = snapshot("192.0.2.54", "two.example")
+        assertNotEquals(first.dnsSignature, changedIp.dnsSignature)
+        assertNotEquals(changedIp.dnsSignature, changedName.dnsSignature)
+        assertEquals(first.details, changedIp.details)
+        assertEquals(changedIp.details, changedName.details)
+        assertTrue(first.details.contains("dns_count=1;"))
+        assertTrue(first.details.contains("private_dns=true"))
+        assertFalse(first.details.contains("192.0.2.53"))
+        assertFalse(first.details.contains("one.example"))
+    }
+
+    @Test
     fun `Android link property callbacks reach the debounced monitor`() {
         val context = org.robolectric.RuntimeEnvironment.getApplication()
         val manager = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
@@ -140,9 +173,55 @@ class AndroidUnderlyingNetworkSourceTest {
             assertNull(source.currentSnapshot())
 
             callback.onBlockedStatusChanged(wifi, false)
-            dispatch()
+            callback.onCapabilitiesChanged(wifi, org.robolectric.shadows.ShadowNetworkCapabilities.newInstance())
+            shadowOf(handler.looper).idle()
             assertEquals(wifi, emitted.last().candidate?.network)
             assertEquals(UnderlyingNetworkAvailability.Validated, emitted.last().availability)
+            val afterUnblock = emitted.size
+            shadowOf(handler.looper).idleFor(java.time.Duration.ofSeconds(6))
+            assertEquals(afterUnblock, emitted.size)
+            assertTrue(callback === connectivity.networkCallbacks.single())
+        } finally { monitor.stop() }
+    }
+
+    @Test
+    fun `missing unblock is reconciled only by fresh Android status and stale callbacks stay ignored`() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val connectivity = shadowOf(context.getSystemService(android.net.ConnectivityManager::class.java))
+        connectivity.clearAllNetworks()
+        val wifi = physicalNetwork(connectivity, 101, wifi = true, validated = true)
+        val source = AndroidUnderlyingNetworkSource(context)
+        val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        val monitor = VpnNetworkMonitor.android(context, source, HandlerDelayedTaskScheduler(handler), 25L)
+        val emitted = mutableListOf<UnderlyingNetworkAvailability>()
+        val lost = mutableListOf<android.net.Network>()
+        val main = shadowOf(handler.looper)
+        monitor.start(onNetworkLost = lost::add) { emitted += it.availability }
+        try {
+            val old = connectivity.networkCallbacks.single()
+            old.onAvailable(wifi)
+            old.onBlockedStatusChanged(wifi, true)
+            main.idleFor(java.time.Duration.ofMillis(25))
+            assertEquals(UnderlyingNetworkAvailability.Blocked, emitted.single())
+            main.idleFor(java.time.Duration.ofSeconds(1))
+            val fresh = connectivity.networkCallbacks.single()
+            assertTrue(old !== fresh)
+            fresh.onAvailable(wifi)
+            old.onBlockedStatusChanged(wifi, false)
+            old.onLost(wifi)
+            main.idleFor(java.time.Duration.ofMillis(25))
+            assertTrue(emitted.all { it == UnderlyingNetworkAvailability.Blocked })
+            assertNull(source.currentSnapshot())
+            assertTrue(lost.isEmpty())
+
+            fresh.onBlockedStatusChanged(wifi, false)
+            main.idle()
+            assertEquals(UnderlyingNetworkAvailability.Validated, emitted.last())
+            assertEquals(wifi, source.currentSnapshot()?.network)
+            main.idleFor(java.time.Duration.ofSeconds(6))
+            assertTrue(fresh === connectivity.networkCallbacks.single())
+            fresh.onLost(wifi)
+            assertEquals(listOf(wifi), lost)
         } finally { monitor.stop() }
     }
 

@@ -190,7 +190,13 @@ class MainViewModel(
 
     fun acceptDeviceInvite() = runtime.acceptDeviceInvite()
 
-    fun acceptScannedInviteCode(rawValue: String) = runtime.acceptScannedInviteCode(rawValue)
+    internal suspend fun waitForDevicePairing(onReady: (String) -> Unit) = runtime.waitForDevicePairing(onReady)
+
+    internal fun reviewDevicePairing(pairingId: String?) = runtime.reviewDevicePairing(pairingId)
+
+    internal fun dismissDevicePairing() = runtime.dismissDevicePairing()
+
+    internal fun approveDevicePairing() = runtime.approveDevicePairing()
 
     fun updateRegistrationUsername(value: String) = runtime.updateRegistrationUsername(value)
 
@@ -366,6 +372,15 @@ class MainViewModel(
     fun openAppNotificationHistory() = runtime.openAppNotificationHistory()
 
     fun deleteAppNotification(notificationId: String) = runtime.deleteAppNotification(notificationId)
+
+    internal suspend fun loadCampaign(userId: String, history: com.noki.vpn.data.BackendAppNotification?) =
+        runtime.loadCampaign(userId, history)
+
+    internal suspend fun campaignShown(userId: String, item: com.noki.vpn.data.BackendAppNotification) =
+        runtime.campaignShown(userId, item)
+
+    internal suspend fun voteCampaign(userId: String, campaign: com.noki.vpn.data.AppCampaign, answer: Int) =
+        runtime.voteCampaign(userId, campaign, answer)
 
     fun updateConnectionState(
         state: VpnConnectionState,

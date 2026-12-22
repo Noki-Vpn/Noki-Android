@@ -1,44 +1,31 @@
 package com.noki.vpn.ui
 
-import androidx.compose.runtime.getValue
+import androidx.compose.foundation.clickable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.ui.unit.sp
+import com.noki.vpn.BuildConfig
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.PathParser
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -47,7 +34,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.styropyr0.prismal.sources.PrismalGlassLayer
-import com.noki.vpn.R
 
 @Composable
 internal fun SecurityAndroidVersionBlock(
@@ -62,13 +48,21 @@ internal fun SecurityAndroidVersionBlock(
     val metrics = nokiAdaptiveMetrics(LocalConfiguration.current.screenWidthDp.dp)
     val update = updateState.update
     val isBusy = updateState.isChecking || updateState.isDownloading
-    val currentVersion = updateState.currentVersionName.ifBlank { "unknown" }
+    val currentVersion = updateState.currentVersionName.ifBlank { BuildConfig.VERSION_NAME }
+    if (!required && !isBusy && update == null && updateState.error.isNullOrBlank()) {
+        Row(modifier.heightIn(min = 40.dp).padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Noki $currentVersion", Modifier.weight(1f), color = NokiTextSecondary, fontSize = 14.sp)
+            Text(tr(language, "Актуальная версия", "Up to date"), color = NokiAccentPrimary, fontSize = 13.sp)
+        }
+        return
+    }
     val title = when {
         required -> tr(language, "Необходимо обновить приложение", "App update required")
         updateState.isDownloading -> tr(language, "Скачивание обновления", "Downloading update")
         updateState.isChecking -> tr(language, "Проверка обновлений", "Checking for updates")
         update != null -> tr(language, "Обновить приложение", "Update app")
-        else -> tr(language, "Установлена актуальная версия", "Latest version installed")
+        else -> tr(language, "Не удалось проверить обновления", "Couldn’t check for updates")
     }
     val subtitle = securityAndroidUpdateSubtitle(
         language = language,
@@ -105,7 +99,7 @@ internal fun SecurityAndroidVersionBlock(
                 )
                 SecurityText(
                     text = subtitle,
-                    color = SecurityTextSecondary.copy(alpha = 0.8f),
+                    color = NokiTextSecondary,
                     fontSize = 11.5f,
                     lineHeight = 13.8f,
                     letterSpacing = 0f,
@@ -141,7 +135,6 @@ internal fun SecurityAndroidVersionBlock(
                         tr(language, "Скачивание обновления", "Downloading update")
                     else tr(language, "Проверка обновлений", "Checking for updates")
                 },
-                cornerRadius = metrics.dp(16f),
                 useCommonButtonTextStyle = false,
                 onClick = onClick,
             ) else SecurityGlassActionButton(
@@ -150,7 +143,6 @@ internal fun SecurityAndroidVersionBlock(
                 showProgress = updateState.isDownloading,
                 backdrop = backdrop,
                 liveGlassEnabled = liveGlassEnabled,
-                accentGradientFill = true,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(metrics.dp(60f)),
@@ -206,83 +198,10 @@ internal fun SecurityPasswordIcon(modifier: Modifier = Modifier) {
     }
 }
 
-internal enum class SecurityActionSurfaceStyle {
-    Action,
-    Panel,
-}
-
-internal enum class SecurityActionIcon {
-    None,
-    Email,
-    Password,
-    Profile,
-    Terms,
-    Telegram,
-}
-
 @Composable
-internal fun SecurityTelegramLinkedRow(
-    text: String,
-    deleteDescription: String,
-    backdrop: PrismalGlassLayer?,
-    liveGlassEnabled: Boolean,
-    modifier: Modifier,
-    onDeleteClick: () -> Unit,
-) {
-    val metrics = nokiAdaptiveMetrics(LocalConfiguration.current.screenWidthDp.dp)
-    SecurityPanelSurface(
-        backdrop = backdrop,
-        liveGlassEnabled = liveGlassEnabled,
-        modifier = modifier.graphicsLayer { alpha = 0.44f },
-    ) {
-        Row(
-            modifier = Modifier.fillMaxSize(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            SecurityText(
-                text = text,
-                color = SecurityTextPrimary,
-                fontSize = 16f,
-                lineHeight = 19.2f,
-                letterSpacing = 0f,
-                fontWeight = FontWeight.Normal,
-                textAlign = TextAlign.Start,
-                maxLines = 1,
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(start = metrics.dp(20f), end = metrics.dp(12f)),
-            )
-            Box(
-                modifier = Modifier
-                    .width(1.dp)
-                    .height(metrics.dp(34f))
-                    .clip(RoundedCornerShape(percent = 50))
-                    .background(SecurityStroke.copy(alpha = 0.9f)),
-            )
-            Box(
-                modifier = Modifier
-                    .width(metrics.dp(58f))
-                    .fillMaxSize()
-                    .semantics {
-                        role = Role.Button
-                        contentDescription = deleteDescription
-                    }
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onDeleteClick,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.LinkOff,
-                    contentDescription = null,
-                    tint = NokiError,
-                    modifier = Modifier.size(metrics.dp(24f)),
-                )
-            }
-        }
-    }
+internal fun SecurityRowIcon(content: @Composable () -> Unit) {
+    Box(Modifier.size(38.dp).background(Color.White.copy(alpha = .08f), RoundedCornerShape(13.dp)),
+        contentAlignment = Alignment.Center) { content() }
 }
 
 @Composable
@@ -293,10 +212,6 @@ internal fun SecurityGlassActionButton(
     liveGlassEnabled: Boolean,
     modifier: Modifier,
     showProgress: Boolean = false,
-    icon: SecurityActionIcon = SecurityActionIcon.None,
-    animateBeforeClick: Boolean = false,
-    accentGradientFill: Boolean = false,
-    surfaceStyle: SecurityActionSurfaceStyle = SecurityActionSurfaceStyle.Action,
     onClick: () -> Unit,
 ) {
     val metrics = nokiAdaptiveMetrics(LocalConfiguration.current.screenWidthDp.dp)
@@ -307,128 +222,41 @@ internal fun SecurityGlassActionButton(
         animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
         label = "SecurityGlassActionButtonScale",
     )
-    val clickAnimator = rememberAuthButtonClickAnimator()
-    val resolvedScale = if (animateBeforeClick) clickAnimator.scale.value else pressScale
     val shape = RoundedCornerShape(metrics.dp(24f))
     Box(
         modifier = modifier
             .graphicsLayer {
                 alpha = if (enabled || showProgress) 1f else 0.44f
             }
-            .then(
-                when (surfaceStyle) {
-                    SecurityActionSurfaceStyle.Action -> Modifier.nokiSettingsActionGlassSurface(
-                        shape = shape,
-                        backdrop = backdrop,
-                        liveGlassEnabled = liveGlassEnabled,
-                        surfaceColor = SecurityBgLighter.copy(alpha = 0.75f),
-                        blurAndLensEnabled = false,
-                        layerBlock = {
-                            scaleX = resolvedScale
-                            scaleY = resolvedScale
-                        },
-                    )
-
-                    SecurityActionSurfaceStyle.Panel -> Modifier.nokiSettingsPanelGlassSurface(
-                        shape = shape,
-                        backdrop = backdrop,
-                        liveGlassEnabled = liveGlassEnabled,
-                        scale = metrics.contentScale,
-                        elevationDp = 8f,
-                        shadowAlpha = 0.25f,
-                        surfaceColor = SecurityBgLighter.copy(alpha = 0.80f),
-                        blurAndLensEnabled = false,
-                        layerBlock = {
-                            scaleX = resolvedScale
-                            scaleY = resolvedScale
-                        },
-                    )
+            .nokiSettingsActionGlassSurface(
+                shape = shape, backdrop = backdrop, liveGlassEnabled = liveGlassEnabled,
+                surfaceColor = NokiAccentPrimary,
+                layerBlock = {
+                    scaleX = pressScale
+                    scaleY = pressScale
                 },
             )
-            .then(
-                if (accentGradientFill) {
-                    Modifier.background(
-                        brush = Brush.verticalGradient(
-                            colorStops = arrayOf(
-                                0f to SecurityAccent.copy(alpha = 0f),
-                                0.45f to SecurityAccent.copy(alpha = 0f),
-                                0.62f to SecurityAccent.copy(alpha = 0.015f),
-                                0.76f to SecurityAccent.copy(alpha = 0.045f),
-                                0.88f to SecurityAccent.copy(alpha = 0.10f),
-                                1f to SecurityAccent.copy(alpha = 0.24f),
-                            ),
-                        ),
-                        shape = shape,
-                    )
-                } else {
-                    Modifier
-                },
-            )
-            .clickable(
-                enabled = enabled,
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = {
-                    if (animateBeforeClick) {
-                        clickAnimator.runClickAnimation(enabled = enabled, then = onClick)
-                    } else {
-                        onClick()
-                    }
-                },
+            .clip(shape).nokiFocus(shape).clickable(
+                enabled = enabled, interactionSource = interactionSource, indication = null, onClick = onClick,
             ),
-        contentAlignment = Alignment.CenterStart,
+        contentAlignment = Alignment.Center,
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = metrics.dp(20f)),
-            horizontalArrangement = Arrangement.spacedBy(
-                if (icon != SecurityActionIcon.None) metrics.dp(15f) else metrics.dp(10f),
-            ),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = metrics.dp(20f)),
+            horizontalArrangement = Arrangement.spacedBy(metrics.dp(10f)),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            when (icon) {
-                SecurityActionIcon.Email -> Image(
-                    painter = painterResource(R.drawable.security_email_icon),
-                    contentDescription = null,
-                    modifier = Modifier.size(metrics.dp(21f)),
-                )
-
-                SecurityActionIcon.Password -> SecurityPasswordIcon(modifier = Modifier.size(metrics.dp(21f)))
-                SecurityActionIcon.Profile -> Box(
-                    modifier = Modifier.size(metrics.dp(21f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    FigmaSvgAsset(
-                        resId = R.raw.account_nav_profile,
-                        viewportWidth = 27,
-                        viewportHeight = 30,
-                        modifier = Modifier
-                            .width(metrics.dp(19f))
-                            .height(metrics.dp(21f)),
-                    )
-                }
-
-                SecurityActionIcon.Terms -> SecurityTermsIcon(modifier = Modifier.size(metrics.dp(21f)))
-                SecurityActionIcon.Telegram -> Icon(
-                    painter = painterResource(R.drawable.login_telegram_icon),
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(metrics.dp(21f)),
-                )
-                SecurityActionIcon.None -> Unit
-            }
             if (showProgress) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(metrics.dp(18f)),
-                    color = SecurityAccent,
+                    color = NokiOnAccent,
                     strokeWidth = metrics.dp(2f),
                     trackColor = SecurityStroke.copy(alpha = 0.42f),
                 )
             }
             SecurityText(
                 text = text,
-                color = SecurityTextPrimary,
+                color = NokiOnAccent,
                 fontSize = 16f,
                 lineHeight = 19.2f,
                 letterSpacing = 0f,

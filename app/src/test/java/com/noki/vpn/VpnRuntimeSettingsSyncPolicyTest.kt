@@ -55,6 +55,21 @@ class VpnRuntimeSettingsSyncPolicyTest {
     }
 
     @Test
+    fun staleRuntimeReadCannotUndoRolePlanOrRelayChange() {
+        val current = AppUiState(currentDeviceAccessRole = "invited")
+        val key = runtimeSettingsSyncKey(current)
+        assertNotEquals(key, runtimeSettingsSyncKey(current.copy(currentDeviceAccessRole = "owner")))
+        assertNotEquals(key, runtimeSettingsSyncKey(current.copy(
+            userProfile = current.userProfile.copy(selectedPlanCodeRaw = "free-new"),
+        )))
+        assertNotEquals(key, runtimeSettingsSyncKey(current.copy(
+            advancedSettings = current.advancedSettings.copy(ruRelayEnabled = !current.advancedSettings.ruRelayEnabled),
+        )))
+        val previous = DefaultStoredSettingsFactory.create().copy(backendDeviceAccessRole = "")
+        assertEquals("invited", applyRuntimeOwnedSettingsSnapshot(current, previous).currentDeviceAccessRole)
+    }
+
+    @Test
     fun `sync key changes when user changes desired runtime selection`() {
         val before = AppUiState(
             profile = VlessProfile(endpointCode = "old"),

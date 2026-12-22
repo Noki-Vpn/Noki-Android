@@ -1,17 +1,14 @@
 package com.noki.vpn.ui
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,8 +17,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -55,30 +50,21 @@ internal fun AppSearchField(
     liveGlassEnabled: Boolean,
 ) {
     val metrics = nokiAdaptiveMetrics(LocalConfiguration.current.screenWidthDp.dp)
-    val shape = RoundedCornerShape(metrics.dp(13f))
+    val shape = NokiUiKitPolicy.fieldShape
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
         modifier = Modifier
             .fillMaxWidth()
-            .height(metrics.dp(44f))
-            .nokiGlassSurface(
-                shape = shape,
-                backdrop = backdrop,
-                liveGlassEnabled = liveGlassEnabled,
-                elevationDp = 6f,
-                shadowAlpha = if (liveGlassEnabled) 0.18f else 0.05f,
-                saturation = 1.18f,
-                contrast = 1.06f,
-                brightness = 0.05f,
-            )
+            .height(56.dp)
+            .nokiPanelSurface(shape, backdrop.takeIf { liveGlassEnabled })
             .padding(start = metrics.dp(17f), end = metrics.dp(14f)),
         singleLine = true,
         cursorBrush = SolidColor(AppFilterAccentPrimary),
         textStyle = TextStyle(
             color = AppFilterTextPrimary,
-            fontSize = metrics.sp(12f),
-            lineHeight = metrics.sp(14.4f),
+            fontSize = 15.sp,
+            lineHeight = 20.sp,
             fontFamily = ManropeFontFamily,
             fontWeight = FontWeight.Normal,
             platformStyle = PlatformTextStyle(includeFontPadding = false),
@@ -92,7 +78,7 @@ internal fun AppSearchField(
                 Icon(
                     imageVector = Icons.Rounded.Search,
                     contentDescription = null,
-                    tint = AppFilterTextSecondary.copy(alpha = 0.7f),
+                    tint = NokiTextMuted,
                     modifier = Modifier.size(metrics.dp(16f)),
                 )
                 Box(
@@ -102,9 +88,9 @@ internal fun AppSearchField(
                     if (value.isBlank()) {
                         AppFilterText(
                             text = placeholder,
-                            fontSize = 12f,
-                            lineHeight = 14.4f,
-                            color = AppFilterTextSecondary.copy(alpha = 0.7f),
+                            fontSize = 15f,
+                            lineHeight = 20f,
+                            color = NokiTextMuted,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -119,45 +105,10 @@ internal fun AppSearchField(
 internal fun AppFilterRow(
     app: AppInfo,
     selected: Boolean,
-    backdrop: PrismalGlassLayer?,
-    liveGlassEnabled: Boolean,
     onClick: () -> Unit,
 ) {
-    val metrics = nokiAdaptiveMetrics(LocalConfiguration.current.screenWidthDp.dp)
-    val shape = RoundedCornerShape(metrics.dp(19f))
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(metrics.dp(52f))
-            .nokiGlassSurface(
-                shape = shape,
-                backdrop = backdrop,
-                liveGlassEnabled = liveGlassEnabled,
-                elevationDp = 6f,
-                shadowAlpha = if (liveGlassEnabled) 0.16f else 0.05f,
-                saturation = 1.18f,
-                contrast = 1.06f,
-                brightness = 0.05f,
-                blurAndLensEnabled = false,
-                backdropShadowsEnabled = false,
-            )
-            .clickable(onClick = onClick)
-            .padding(start = metrics.dp(14f), end = metrics.dp(26f)),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        AppIcon(packageName = app.packageName, appName = app.appName)
-        Spacer(modifier = Modifier.width(metrics.dp(15f)))
-        AppFilterText(
-            text = app.appName,
-            fontSize = 13.5f,
-            lineHeight = 16.2f,
-            color = AppFilterTextPrimary,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            modifier = Modifier.weight(1f),
-        )
-        SelectionIndicator(selected = selected)
-    }
+    NokiChoiceRow(app.appName, selected, onClick, modifier = Modifier.heightIn(min = 60.dp),
+        multiple = true, leading = { AppIcon(packageName = app.packageName, appName = app.appName) })
 }
 
 @Composable
@@ -183,7 +134,7 @@ internal fun AppIcon(
         modifier = Modifier
             .size(iconSize)
             .clip(shape)
-            .background(AppFilterBgLighter, shape),
+            .background(NokiGlassTint),
         contentAlignment = Alignment.Center,
     ) {
         if (icon != null) {
@@ -207,31 +158,6 @@ internal fun AppIcon(
 }
 
 @Composable
-internal fun SelectionIndicator(
-    selected: Boolean,
-) {
-    val metrics = nokiAdaptiveMetrics(LocalConfiguration.current.screenWidthDp.dp)
-    val shape = RoundedCornerShape(metrics.dp(6f))
-    Box(
-        modifier = Modifier
-            .size(metrics.dp(22f))
-            .clip(shape)
-            .background(AppFilterBgLighter, shape)
-            .border(BorderStroke(1.dp, AppFilterStroke), shape),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (selected) {
-            Icon(
-                imageVector = Icons.Rounded.Check,
-                contentDescription = null,
-                tint = AppFilterAccentPrimary,
-                modifier = Modifier.size(metrics.dp(15f)),
-            )
-        }
-    }
-}
-
-@Composable
 internal fun AppSystemAppsToggle(
     checked: Boolean,
     language: com.noki.vpn.data.AppLanguage,
@@ -240,29 +166,15 @@ internal fun AppSystemAppsToggle(
     onCheckedChange: (Boolean) -> Unit,
 ) {
     val metrics = nokiAdaptiveMetrics(LocalConfiguration.current.screenWidthDp.dp)
-    val shape = RoundedCornerShape(metrics.dp(13f))
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(metrics.dp(44f))
-            .nokiGlassSurface(
-                shape = shape,
-                backdrop = backdrop,
-                liveGlassEnabled = liveGlassEnabled,
-                elevationDp = 6f,
-                shadowAlpha = if (liveGlassEnabled) 0.18f else 0.05f,
-                saturation = 1.18f,
-                contrast = 1.06f,
-                brightness = 0.05f,
-            )
-            .padding(start = metrics.dp(17f), end = metrics.dp(14f)),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         AppFilterText(
             text = tr(language, "Скрывать системные приложения", "Hide system apps"),
-            fontSize = 11f,
-            lineHeight = 13.2f,
+            fontSize = 14f,
+            lineHeight = 18f,
             color = AppFilterTextPrimary,
             maxLines = 1,
             modifier = Modifier
@@ -270,87 +182,11 @@ internal fun AppSystemAppsToggle(
                 .padding(end = metrics.dp(12f)),
         )
         NokiLiquidToggle(
-            sizeFactor = metrics.contentScale,
+            sizeFactor = 1f,
             selected = checked,
             onSelectedChange = onCheckedChange,
             backdrop = backdrop,
             liveGlassEnabled = liveGlassEnabled,
-        )
-    }
-}
-
-@Composable
-internal fun AppFilterApplyButton(
-    text: String,
-    backdrop: PrismalGlassLayer?,
-    liveGlassEnabled: Boolean,
-    modifier: Modifier,
-    onClick: () -> Unit,
-) {
-    val metrics = nokiAdaptiveMetrics(LocalConfiguration.current.screenWidthDp.dp)
-    val shape = RoundedCornerShape(metrics.dp(18f))
-    Box(
-        modifier = modifier
-            .nokiGlassSurface(
-                shape = shape,
-                backdrop = backdrop,
-                liveGlassEnabled = liveGlassEnabled,
-                elevationDp = 8f,
-                shadowAlpha = if (liveGlassEnabled) 0.22f else 0.05f,
-                highlightAlpha = 0.34f,
-                highlightWidthDp = 0.8f,
-                highlightBlurDp = 0.4f,
-                saturation = 1.18f,
-                contrast = 1.06f,
-                brightness = 0.05f,
-            )
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        AppFilterText(
-            text = text,
-            fontSize = 16f,
-            lineHeight = 19.2f,
-            color = AppFilterTextPrimary,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(),
-        )
-    }
-}
-
-@Composable
-internal fun AppFilterResetButton(
-    description: String,
-    backdrop: PrismalGlassLayer?,
-    liveGlassEnabled: Boolean,
-    modifier: Modifier,
-    onClick: () -> Unit,
-) {
-    val metrics = nokiAdaptiveMetrics(LocalConfiguration.current.screenWidthDp.dp)
-    val shape = RoundedCornerShape(metrics.dp(18f))
-    Box(
-        modifier = modifier
-            .nokiGlassSurface(
-                shape = shape,
-                backdrop = backdrop,
-                liveGlassEnabled = liveGlassEnabled,
-                elevationDp = 8f,
-                shadowAlpha = if (liveGlassEnabled) 0.22f else 0.05f,
-                highlightAlpha = 0.34f,
-                highlightWidthDp = 0.8f,
-                highlightBlurDp = 0.4f,
-                saturation = 1.18f,
-                contrast = 1.06f,
-                brightness = 0.05f,
-            )
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = Icons.Rounded.Close,
-            contentDescription = description,
-            tint = AppFilterDanger,
-            modifier = Modifier.size(metrics.dp(26f)),
         )
     }
 }

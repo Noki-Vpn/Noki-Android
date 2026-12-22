@@ -1,6 +1,7 @@
 package com.noki.vpn.ui
 
 import com.noki.vpn.AppDestination
+import com.noki.vpn.PasswordRecoveryPurpose
 
 internal object PrimaryNavigationPolicy {
     fun isTopLevelDestination(destination: AppDestination): Boolean = when (destination) {
@@ -31,6 +32,17 @@ internal object PrimaryNavigationPolicy {
         AppDestination.DEVICES,
         AppDestination.EXTRA_DEVICES -> true
         else -> false
+    }
+
+    // Security forms opened from the profile keep the scene even without a bottom bar.
+    fun showsHomeBackground(
+        isAuthenticated: Boolean,
+        destination: AppDestination,
+        recovery: PasswordRecoveryPurpose,
+    ): Boolean = isAuthenticated && when (destination) {
+        AppDestination.ACCOUNT_CREDENTIAL_CHANGE -> true
+        AppDestination.PASSWORD_RECOVERY -> recovery == PasswordRecoveryPurpose.ACCOUNT_SECURITY
+        else -> showsSharedNavigation(isAuthenticated, destination)
     }
 
     fun showsBottomNavigation(

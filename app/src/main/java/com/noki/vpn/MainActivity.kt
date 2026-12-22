@@ -198,15 +198,14 @@ class MainActivity : ComponentActivity() {
                             backgroundPickerLauncher.launch(arrayOf("image/*", "video/*"))
                         }
                     },
-                    onPickSupportAttachmentClicked = {
-                        android.app.AlertDialog.Builder(this)
-                            .setItems(if (viewModel.uiState.personalizationSettings.language == com.noki.vpn.data.AppLanguage.RU)
-                                arrayOf("Фото и видео", "Файлы") else arrayOf("Photos and videos", "Files")) { _, index ->
-                                if (viewModel.beginSupportAttachmentPick()) {
-                                    if (index == 0) supportMediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
-                                    else supportAttachmentPicker.launch(arrayOf("*/*"))
-                                }
-                            }.show()
+                    onPickSupportAttachmentClicked = { mediaOnly ->
+                        if (viewModel.beginSupportAttachmentPick()) {
+                            if (mediaOnly) {
+                                supportMediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                            } else {
+                                supportAttachmentPicker.launch(arrayOf("*/*"))
+                            }
+                        }
                     },
                     onSaveSupportAttachment = { request ->
                         supportAttachmentSavePicker.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
@@ -218,7 +217,7 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
-        handleTelegramLoginCallback(intent)
+        handleIncomingLink(intent)
         handleAppNotificationActionIntent(intent)
         handleQuickSettingsIntent(intent)
         maybeRequestStartupPermissions()
@@ -241,7 +240,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleTelegramLoginCallback(intent)
+        handleIncomingLink(intent)
         handleAppNotificationActionIntent(intent)
         handleQuickSettingsIntent(intent)
     }
@@ -395,9 +394,17 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    private fun handleTelegramLoginCallback(intent: Intent?) {
+    private fun handleIncomingLink(intent: Intent?) {
         val callbackUri = intent?.data ?: return
         intent.data = null
+        if (intent.action == Intent.ACTION_VIEW && callbackUri.host in setOf("noki.ykino.tech", "pair")) {
+            val pairingId = DevicePairingLink.parse(callbackUri.toString())
+            lifecycleScope.launch {
+                viewModel.awaitReady()
+                viewModel.reviewDevicePairing(pairingId)
+            }
+            return
+        }
         val result = telegramLoginGateway.handleLoginResponse(callbackUri)
             ?: TelegramLoginCallbackResult.Failure(TelegramCallbackFailure.NotHandled)
         if (TelegramCallbackPolicy.shouldIgnore(result)) {

@@ -16,13 +16,14 @@ data class RuRelayCatalogEntry(
     val metricsAt: String? = null,
     val probeIp: String? = null,
     val wireguardEndpoint: String? = null,
+    val wireguardDualStackAvailable: Boolean = false,
 )
 
 /** Eligible physical overlay participants; no location or proxy listener is invented. */
 data class RuForeignNode(val id: String, val name: String, val countryCode: String, val latencyMs: Int? = null,
     val selectionWeight: Int = 1, val metricsAt: String? = null,
     val probeHost: String? = null, val probePort: Int? = null, val probeIp: String? = null,
-    val nameRu: String? = null, val nameEn: String? = null)
+    val nameRu: String? = null, val nameEn: String? = null, val ipv6EgressAvailable: Boolean = false)
 
 internal fun List<RuForeignNode>.ruCountryDisplayName(
     countryCode: String,
@@ -82,7 +83,8 @@ object RuRelayCatalogJsonParser {
             val probePort = item.optInt("probe_port", 0).takeIf { probeHost != null && it in 1..65535 }
             RuRelayCatalogEntry(id, name, countryCode, available, unavailableReason, probeHost, probePort, pairReady,
                 item.selectionWeight(), item.optBackendString("metrics_at"),
-                item.optBackendString("probe_ip")?.takeIf { available && pairReady }, item.optBackendString("wireguard_endpoint"))
+                item.optBackendString("probe_ip")?.takeIf { available && pairReady }, item.optBackendString("wireguard_endpoint"),
+                wireguardDualStackAvailable = item.opt("wireguard_dual_stack_available") == true)
         }
         require(relays.map { it.id }.toSet().size == relays.size) { "ru_relay_catalog_duplicate" }
         require(exitNodeId != null || json.optJSONArray("foreign_nodes") != null) { "ru_foreign_nodes_missing" }
@@ -96,6 +98,7 @@ object RuRelayCatalogJsonParser {
                 "ru_foreign_node_invalid"
             }
             RuForeignNode(id, name, country, selectionWeight = item.selectionWeight(), metricsAt = item.optBackendString("metrics_at"),
+                ipv6EgressAvailable = item.opt("ipv6_egress_available") == true,
                 probeHost = item.optBackendString("probe_host"), probePort = item.optBackendInt("probe_port")?.takeIf { it in 1..65535 },
                 probeIp = item.optBackendString("probe_ip"),
                 nameRu = item.optBackendString("name_ru"), nameEn = item.optBackendString("name_en"))

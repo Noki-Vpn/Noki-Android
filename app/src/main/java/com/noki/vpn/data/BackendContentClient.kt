@@ -85,6 +85,44 @@ internal class BackendContentClient(
         return response.optJSONArray("notifications").toAppNotificationList()
     }
 
+    suspend fun nextCampaign(token: String, deviceId: String, deviceKey: String): AppCampaign? {
+        val json = jsonApi.post("/app/campaigns/next", JSONObject(), token, deviceId, deviceKey)
+        if (!json.has("id")) return null
+        return campaign(json).also { require(it.claimId != null) }
+    }
+
+    suspend fun openCampaign(token: String, id: String) =
+        campaign(getJson("/app/campaigns/$id", token)).also { require(it.id == id) }
+
+    suspend fun confirmCampaign(token: String, id: String, claimId: String) {
+        postJson("/app/campaigns/$id/shown", JSONObject().put("claim_id", claimId), token)
+    }
+
+    suspend fun voteCampaign(token: String, id: String, answer: Int): Int =
+        postJson("/app/campaigns/$id/vote", JSONObject().put("answer", answer), token).getInt("answer")
+
+    private suspend fun campaign(json: JSONObject): AppCampaign = withContext(Dispatchers.Default) {
+        val picture = if (json.isNull("image_base64")) null else {
+            val bytes = java.util.Base64.getDecoder().decode(json.getString("image_base64"))
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            require(bounds.outWidth in 1..1280 && bounds.outHeight in 1..1280)
+            requireNotNull(android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size))
+        }
+        val options = json.getJSONArray("options")
+        val kind = json.getString("kind")
+        require(kind in setOf("banner", "poll", "email"))
+        require(if (kind == "poll") options.length() in 2..10 else options.length() == 0)
+        AppCampaign(
+            id = java.util.UUID.fromString(json.getString("id")).toString(),
+            claimId = if (json.isNull("claim_id")) null else java.util.UUID.fromString(json.getString("claim_id")).toString(),
+            kind = kind, title = json.getString("title"), message = json.getString("message"),
+            image = picture, options = List(options.length()) { options.getString(it) },
+            answer = if (json.isNull("answer")) null else json.getInt("answer").also { require(it in 0 until options.length()) },
+            bonusDays = json.getInt("bonus_days"), rewarded = json.getBoolean("rewarded"), active = json.getBoolean("active"),
+        )
+    }
+
     suspend fun registerFcmToken(
         token: String,
         fcmToken: String,

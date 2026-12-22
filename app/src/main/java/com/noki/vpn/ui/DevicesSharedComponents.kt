@@ -27,50 +27,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.noki.vpn.AppUiState
-import com.noki.vpn.data.AppLanguage
-
-@Composable
-internal fun AdditionalDeviceInfo(
-    remainingDevices: Int,
-    language: AppLanguage,
-    scale: Float,
-) {
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(devicesDp(5f, scale), Alignment.CenterVertically),
-        horizontalAlignment = Alignment.Start,
-    ) {
-        DevicesText(
-            text = additionalDeviceTitle(remainingDevices, language),
-            fontSize = 14f,
-            lineHeight = 16.8f,
-            color = DevicesTextPrimary,
-            fontWeight = FontWeight.Medium,
-            scale = scale,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        DevicesText(
-            text = tr(
-                language,
-                "Когда места в тарифе закончатся, новые устройства попадут в доп. устройства",
-                "When the plan is full, new devices are added to additional devices",
-            ),
-            fontSize = 11f,
-            lineHeight = 12.5f,
-            color = DevicesTextSecondary,
-            scale = scale,
-            modifier = Modifier.fillMaxWidth(),
-            maxLines = 2,
-        )
-    }
-}
 
 @Composable
 internal fun DeviceIconTile(
     platformHint: String,
     scale: Float,
     modifier: Modifier = Modifier,
-    size: Float = 48f,
+    size: Float = 38f,
 ) {
     val isDesktop = platformHint.contains("Windows", ignoreCase = true) ||
         platformHint.contains("macOS", ignoreCase = true) ||
@@ -79,7 +42,7 @@ internal fun DeviceIconTile(
         modifier = modifier
             .size(devicesDp(size, scale))
             .clip(RoundedCornerShape(devicesDp(14f, scale)))
-            .background(DevicesAccentSecondary)
+            .background(NokiGlassTint)
             .border(
                 BorderStroke(1.dp, DevicesStroke.copy(alpha = 0.5f)),
                 RoundedCornerShape(devicesDp(14f, scale)),
@@ -87,9 +50,9 @@ internal fun DeviceIconTile(
         contentAlignment = Alignment.Center,
     ) {
         if (isDesktop) {
-            MonitorGlyph(scale = scale)
+            MonitorGlyph(scale = scale * size / 62f)
         } else {
-            PhoneGlyph(scale = scale)
+            PhoneGlyph(scale = scale * size / 56f)
         }
     }
 }
@@ -101,7 +64,7 @@ internal fun PhoneGlyph(scale: Float) {
             .width(devicesDp(18f, scale))
             .height(devicesDp(30f, scale))
             .clip(RoundedCornerShape(devicesDp(4f, scale)))
-            .background(DevicesBgLighter),
+            .background(NokiTextPrimary),
     ) {
         Box(
             modifier = Modifier
@@ -110,7 +73,7 @@ internal fun PhoneGlyph(scale: Float) {
                 .width(devicesDp(6f, scale))
                 .height(devicesDp(2f, scale))
                 .clip(RoundedCornerShape(devicesDp(1f, scale)))
-                .background(DevicesAccentSecondary),
+                .background(NokiBgSoft),
         )
     }
 }
@@ -128,7 +91,7 @@ internal fun MonitorGlyph(scale: Float) {
                 .width(devicesDp(26f, scale))
                 .height(devicesDp(16f, scale))
                 .clip(RoundedCornerShape(devicesDp(3f, scale)))
-                .background(DevicesBgLighter),
+                .background(NokiTextPrimary),
         )
         Box(
             modifier = Modifier
@@ -136,7 +99,7 @@ internal fun MonitorGlyph(scale: Float) {
                 .width(devicesDp(14f, scale))
                 .height(devicesDp(4f, scale))
                 .clip(RoundedCornerShape(devicesDp(2f, scale)))
-                .background(DevicesBgLighter),
+                .background(NokiTextPrimary),
         )
         Box(
             modifier = Modifier
@@ -144,7 +107,7 @@ internal fun MonitorGlyph(scale: Float) {
                 .offset(y = devicesDp(7f, scale))
                 .width(devicesDp(5f, scale))
                 .height(devicesDp(5f, scale))
-                .background(DevicesBgLighter),
+                .background(NokiTextPrimary),
         )
     }
 }
@@ -167,15 +130,15 @@ internal fun DeviceInfo(
             fontSize = titleFontSize,
             lineHeight = 21.6f,
             color = DevicesTextPrimary,
-            fontWeight = FontWeight.SemiBold,
+            fontWeight = FontWeight.Medium,
             scale = scale,
             modifier = Modifier.fillMaxWidth(),
         )
         if (!subtitle.isNullOrBlank()) {
             DevicesText(
                 text = subtitle.replace("•", "·"),
-                fontSize = 11f,
-                lineHeight = 13.2f,
+                fontSize = 13f,
+                lineHeight = 17f,
                 color = DevicesTextSecondary,
                 scale = scale,
                 modifier = Modifier.fillMaxWidth(),
@@ -223,23 +186,6 @@ internal fun deviceLimit(state: AppUiState): Int {
             state.userProfile.selectedPlanCodeRaw.startsWith(plan.tier, ignoreCase = true)
     }?.devices
         ?: 1
-}
-
-internal fun additionalDeviceTitle(remainingDevices: Int, language: AppLanguage): String {
-    if (remainingDevices <= 0) {
-        return tr(language, "Лимит устройств исчерпан", "Device limit reached")
-    }
-    return if (language == AppLanguage.RU) {
-        val word = when {
-            remainingDevices % 10 == 1 && remainingDevices % 100 != 11 -> "устройство"
-            remainingDevices % 10 in 2..4 && remainingDevices % 100 !in 12..14 -> "устройства"
-            else -> "устройств"
-        }
-        "Можно подключить ещё $remainingDevices $word"
-    } else {
-        val word = if (remainingDevices == 1) "device" else "devices"
-        "You can connect $remainingDevices more $word"
-    }
 }
 
 internal fun devicePlatformLabel(subtitle: String?): String? {

@@ -25,23 +25,29 @@ class VpnReleaseDiagnosticLoggingContractTest {
     }
 
     @Test
-    fun `underlay diagnostics contain counts rather than resolver identities`() {
-        val underlaySource = File(
-            "src/main/java/com/noki/vpn/vpn/AndroidUnderlyingNetworkSource.kt",
-        ).readText()
-
-        assertTrue(underlaySource.contains("dns_count="))
-        assertFalse(underlaySource.contains("hostAddress"))
-        assertFalse(underlaySource.contains("privateDnsServerName.orEmpty"))
+    fun `readiness logs only the diagnostic view of the underlying network`() {
+        val diagnostic = source.substringAfter("private fun readinessDiagnosticDetails(", "")
+            .substringBefore("\n    }")
+        assertTrue(diagnostic.contains("currentSnapshot()?.details"))
+        assertFalse(diagnostic.contains("dnsSignature"))
+        assertFalse(diagnostic.contains("hostAddress"))
+        assertFalse(diagnostic.contains("privateDnsServerName"))
     }
 
     @Test
     fun `readiness uses one native operation with the complete target budget`() {
-        val readiness = source.substringAfter("private suspend fun measureRuntimeReadiness")
+        val readiness = source.substringAfter("private suspend fun measureReadinessInSlot(", "")
             .substringBefore("private fun readinessDiagnosticDetails")
-        assertTrue(readiness.contains("prepareReadinessCandidates(connectedTargets.map { it.url }, totalTimeout, watchdog)"))
-        assertTrue(readiness.indexOf("prepareReadinessCandidates(") < readiness.indexOf("awaitNativeProbe("))
-        assertTrue(readiness.contains("measure = probe.measure, cancel = probe.cancel"))
+        val timed = source.substringAfter("private suspend fun runTimedProbe(", "")
+            .substringBefore("private suspend fun measureReadinessInSlot(")
+        val prepare = "prepareReadinessCandidates(connectedTargets.map { it.url }, budgetMs, watchdog)"
+        assertTrue(readiness.contains(prepare))
+        assertTrue(readiness.substringAfter(prepare).contains("runTimedProbe(probe, budgetMs)"))
+        assertTrue(readiness.split("prepareReadinessCandidates(").size == 2)
+        assertTrue(timed.contains("withTimeoutOrNull(budgetMs)"))
+        assertTrue(timed.split("awaitNativeProbe(").size == 2)
+        assertTrue(timed.contains("probe.measure()"))
+        assertTrue(timed.contains("cancel = probe.cancel"))
         assertFalse(readiness.contains("remainingMillis /"))
         val loader = javaClass.classLoader
         val server = Class.forName("io.nekohasekai.libbox.CommandServer", false, loader)

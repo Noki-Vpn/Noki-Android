@@ -76,6 +76,7 @@ internal class StoredSettingsCodec(
         .put("shortId", settings.profile.shortId)
         .put("spiderX", settings.profile.spiderX)
         .put("entryRoute", settings.profile.entryRoute)
+        .put("ipv6EgressAvailable", settings.profile.ipv6EgressAvailable)
         .put("entryRouteExpiresAt", settings.profile.entryRouteExpiresAt)
         .put("multiHopRuntime", settings.profile.multiHop?.let { route -> JSONObject()
             .put("version", route.version).put("selection", encodeMultiHopSettings(route.selection))
@@ -177,6 +178,7 @@ internal class StoredSettingsCodec(
             shortId = json.optString("shortId"),
             spiderX = json.optString("spiderX", "/"),
             entryRoute = json.optBoolean("entryRoute"),
+            ipv6EgressAvailable = json.opt("ipv6EgressAvailable") == true,
             entryRouteExpiresAt = json.optLong("entryRouteExpiresAt").takeIf { it > 0 },
             multiHop = json.optJSONObject("multiHopRuntime")?.let { route -> BackendMultiHopSession(
                 selection = decodeMultiHopSettings(route.getJSONObject("selection")),

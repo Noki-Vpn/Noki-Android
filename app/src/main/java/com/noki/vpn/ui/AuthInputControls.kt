@@ -1,56 +1,47 @@
 package com.noki.vpn.ui
 
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.semantics.contentType
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import com.noki.vpn.R
@@ -68,19 +59,18 @@ internal fun AuthInputField(
     enabled: Boolean = true,
     textFontSize: TextUnit = authSp(14f),
     autofillContentType: ContentType? = null,
+    shape: Shape = NokiUiKitPolicy.fieldShape,
 ) {
     val metrics = nokiAdaptiveMetrics(LocalConfiguration.current.screenWidthDp.dp)
     val interactionSource = remember { MutableInteractionSource() }
     val passwordIconInteractionSource = remember { MutableInteractionSource() }
-    val shape = RoundedCornerShape(metrics.dp(20f))
     val placeholderFontSize = authSp(14f)
-    val line12 = authSp(12f)
+    val tv = isTelevision
+    val lineHeight = textFontSize * 1.28f
     var passwordVisible by remember { mutableStateOf(false) }
 
     Box(
-        modifier = modifier
-            .background(NokiBgLighter, shape)
-            .border(1.dp, NokiStroke, shape),
+        modifier = modifier.nokiPanelSurface(shape),
     ) {
         BasicTextField(
             value = value,
@@ -88,17 +78,18 @@ internal fun AuthInputField(
             enabled = enabled,
             modifier = Modifier
                 .fillMaxSize()
+                .then(if (tv) Modifier.nokiFocus(shape) else Modifier)
                 .then(if (autofillContentType != null) Modifier.semantics { contentType = autofillContentType } else Modifier)
                 .padding(start = metrics.dp(19f), end = if (isPassword) metrics.dp(61f) else metrics.dp(19f)),
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
             visualTransformation = if (isPassword && !passwordVisible) PasswordVisualTransformation() else VisualTransformation.None,
             interactionSource = interactionSource,
-            cursorBrush = SolidColor(NokiAccentStrong),
+            cursorBrush = SolidColor(NokiAccentPrimary),
             textStyle = TextStyle(
                 color = NokiTextPrimary,
                 fontSize = textFontSize,
-                lineHeight = line12,
+                lineHeight = lineHeight,
                 fontFamily = ManropeFontFamily,
                 fontWeight = FontWeight.Normal,
                 letterSpacing = authSp(0.14f),
@@ -114,7 +105,7 @@ internal fun AuthInputField(
                             text = placeholder,
                             color = NokiTextMuted,
                             fontSize = placeholderFontSize,
-                            lineHeight = line12,
+                            lineHeight = lineHeight,
                             fontFamily = ManropeFontFamily,
                             fontWeight = FontWeight.Normal,
                             letterSpacing = authSp(0.14f),
@@ -132,9 +123,9 @@ internal fun AuthInputField(
                 tint = NokiTextMuted,
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
-                    .padding(end = metrics.dp(20f))
-                    .size(width = metrics.dp(22f), height = metrics.dp(17f))
-                    .clickable(
+                    .then(if (tv) Modifier.padding(end = 8.dp).size(44.dp)
+                        else Modifier.padding(end = metrics.dp(20f)).size(metrics.dp(22f), metrics.dp(17f)))
+                    .nokiFocus(CircleShape).clickable(
                         interactionSource = passwordIconInteractionSource,
                         indication = null,
                         onClick = { passwordVisible = !passwordVisible },
@@ -276,33 +267,4 @@ internal class AuthButtonClickGate {
     fun finish() {
         running = false
     }
-}
-
-@Composable
-internal fun Modifier.authFormScroll(maxHeight: Dp, contentBottom: Dp): Modifier {
-    val scrollState = rememberScrollState()
-    val density = LocalDensity.current
-    val imeBottom = authImeBottom()
-    LaunchedEffect(maxHeight, contentBottom, imeBottom, scrollState.maxValue) {
-        scrollState.scrollTo(with(density) {
-            authKeyboardShift(maxHeight, imeBottom, contentBottom).roundToPx()
-        })
-    }
-    return imePadding().verticalScroll(scrollState)
-}
-
-@Composable
-internal fun authImeBottom(): Dp {
-    val density = LocalDensity.current
-    return with(density) { WindowInsets.ime.getBottom(this).toDp() }
-}
-
-internal fun authKeyboardShift(
-    maxHeight: Dp,
-    imeBottom: Dp,
-    contentBottom: Dp,
-): Dp {
-    if (imeBottom <= 0.dp) return 0.dp
-    val targetBottom = maxHeight - imeBottom - 5.dp
-    return (contentBottom - targetBottom).coerceAtLeast(0.dp)
 }

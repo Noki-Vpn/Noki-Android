@@ -10,17 +10,24 @@ object InviteCodeFormatter {
             .take(10)
         return compact.chunked(5).joinToString("-")
     }
+}
 
-    fun extract(value: String): String {
-        val trimmed = value.trim()
-        val knownPayloadPrefix = "noki://invite/"
-        val payload = when {
-            trimmed.startsWith(knownPayloadPrefix, ignoreCase = true) ->
-                trimmed.substringAfter(knownPayloadPrefix)
-            trimmed.startsWith("noki-invite:", ignoreCase = true) ->
-                trimmed.substringAfter(":")
-            else -> trimmed
+internal object DevicePairingLink {
+    private const val WEB_PREFIX = "https://noki.ykino.tech/pair#"
+    private const val APP_PREFIX = "noki://pair/"
+    private val idPattern = Regex("[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", RegexOption.IGNORE_CASE)
+
+    fun payload(pairingId: String): String {
+        require(idPattern.matches(pairingId))
+        return WEB_PREFIX + pairingId
+    }
+
+    fun parse(value: String): String? {
+        val id = when {
+            value.startsWith(WEB_PREFIX) -> value.removePrefix(WEB_PREFIX)
+            value.startsWith(APP_PREFIX) -> value.removePrefix(APP_PREFIX)
+            else -> return null
         }
-        return format(payload)
+        return id.takeIf(idPattern::matches)?.lowercase(Locale.ROOT)
     }
 }

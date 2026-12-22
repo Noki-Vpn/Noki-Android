@@ -45,15 +45,15 @@ val googleWebClientId = providers.gradleProperty("noki.googleWebClientId")
     .get()
 val libboxAarFile = layout.projectDirectory.file("libs/libbox.aar")
 val libboxSourceFile = layout.projectDirectory.file("libs/libbox.SOURCE.zip")
-val libboxSourceSha256 = "1538524FCB32569A8C3BCB2DE6AC852F6663C1A420C9D033A620590A5F1A7B18"
+val libboxSourceSha256 = "A51C6237F876B0F04005A8CB78C3E7C5CE0A01D53A696AA1BE6088C1F95EA0AF"
 val geodataFile = layout.projectDirectory.file("src/main/assets/geodata.zip")
 val geodataSha256 = "1BED175676FE335D67B579BAD52DCE0E2C2F618F3C1AE86515D407FFAEEC43F5"
 val geositeLicenseFile = layout.projectDirectory.file("src/main/assets/licenses/geosite/LICENSE")
 val prismalAarFile = layout.projectDirectory.file("libs/prismal-1.0.3.aar")
 val prismalAarSha256 = "40D5EAFC3B68554E0D5E159EA02ECDA8CA86EB32A43DC1B3BAE5C65344C08C2A"
 val supportedAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
-val expectedReleaseVersionCode = 340
-val expectedReleaseVersionName = "2.4.7"
+val expectedReleaseVersionCode = 373
+val expectedReleaseVersionName = "2.7.0"
 
 fun String.toBuildConfigString(): String =
     "\"${replace("\\", "\\\\").replace("\"", "\\\"")}\""
@@ -172,6 +172,16 @@ android {
         }
     }
 
+}
+
+// Gradle's --offline only covers dependencies. Robolectric runs the service's real HTTP code.
+tasks.withType<Test>().configureEach {
+    val hosts = layout.buildDirectory.file("tmp/$name/hosts").get().asFile
+    systemProperty("jdk.net.hosts.file", hosts.absolutePath)
+    doFirst {
+        hosts.parentFile.mkdirs()
+        hosts.writeText("127.0.0.1 localhost\n::1 localhost\n")
+    }
 }
 
 dependencyLocking {

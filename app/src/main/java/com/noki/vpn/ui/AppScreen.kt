@@ -7,37 +7,54 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.focusGroup
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.movableContentOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.movableContentOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import com.noki.vpn.AppDestination
 import com.noki.vpn.AppUiState
 import com.noki.vpn.AuthStep
 import com.noki.vpn.MainViewModel
-import com.noki.vpn.showsInstallAppearanceDialog
-import com.noki.vpn.data.VpnConnectionState
 import com.noki.vpn.data.InstallOnboardingStep
+import com.noki.vpn.data.VpnConnectionState
+import com.noki.vpn.showsInstallAppearanceDialog
 import com.noki.vpn.vpn.VpnRuntimeMode
 import com.styropyr0.prismal.sources.PrismalGlassLayer
 import com.styropyr0.prismal.sources.prismalGlassLayer
@@ -49,14 +66,12 @@ private data class SettingsDestinationArgs(
     val sharedBackdrop: PrismalGlassLayer,
     val menuRowsBackdrop: PrismalGlassLayer,
     val liveGlassEnabled: Boolean,
-    val onLogoutClicked: () -> Unit,
-    val onLogoutConfirmed: () -> Unit,
+
     val onDevicesClicked: () -> Unit,
     val onSecurityClicked: () -> Unit,
     val onSupportClicked: () -> Unit,
     val onPersonalizationClicked: () -> Unit,
     val onAdvancedClicked: () -> Unit,
-    val onPlanClicked: () -> Unit,
     val onStatsClicked: () -> Unit,
 )
 
@@ -97,7 +112,7 @@ fun AppScreen(
     onDisconnectClicked: () -> Unit,
     onOpenVpnSettings: () -> Unit,
     onPickAvatarClicked: () -> Unit,
-    onPickSupportAttachmentClicked: () -> Unit = {},
+    onPickSupportAttachmentClicked: (mediaOnly: Boolean) -> Unit = {},
     onSaveSupportAttachment: (com.noki.vpn.SupportAttachmentSaveRequest) -> Unit = {},
     onCustomBackgroundRequested: () -> Unit = {},
 ) {
@@ -110,19 +125,31 @@ fun AppScreen(
     }
     var plansCheckoutVisible by remember { mutableStateOf(false) }
     val sharedBackdrop = rememberPrismalGlassLayer {
-        drawRect(Color(0xFF07111A))
+        drawRect(NokiBgBase)
         drawContent()
     }
     val sharedBackgroundBackdrop = rememberPrismalGlassLayer {
-        drawRect(Color(0xFF07111A))
+        drawRect(NokiBgBase)
         drawContent()
     }
     val glassMode = state.personalizationSettings.glassMode
-    val liveGlassEnabled = glassMode.liveGlassEnabled
+    val hostState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val campaignUser = state.userProfile.backendUserId.takeIf {
+        it.isNotBlank() && state.isAuthenticated && state.isReady &&
+            state.installOnboardingStep == InstallOnboardingStep.COMPLETE
+    }
+    var historyCampaign by remember(campaignUser) { mutableStateOf<com.noki.vpn.data.BackendAppNotification?>(null) }
+    val foreground = hostState.isAtLeast(Lifecycle.State.STARTED)
+    val liveGlassEnabled = foreground && glassMode.liveGlassEnabled
     val simpleTransitions = glassMode.simpleTransitions
     val initialOnboardingComplete = state.installOnboardingStep == InstallOnboardingStep.COMPLETE ||
         state.installOnboardingStep == InstallOnboardingStep.APPEARANCE
     val appearanceChooserVisible = showsInstallAppearanceDialog(state)
+    val menu = initialOnboardingComplete && PrimaryNavigationPolicy.showsHomeBackground(
+        state.isAuthenticated, state.currentDestination, state.passwordRecoveryPurpose,
+    )
+    val secondary = menu && state.currentDestination != AppDestination.HOME
+    val frost = secondary && liveGlassEnabled
     val showSharedNavigation = initialOnboardingComplete && PrimaryNavigationPolicy.showsSharedNavigation(
         isAuthenticated = state.isAuthenticated,
         destination = state.currentDestination,
@@ -181,14 +208,12 @@ fun AppScreen(
                 liveGlassEnabled = args.liveGlassEnabled,
                 showBackground = false,
                 showBottomNavigation = false,
-                onLogoutClicked = args.onLogoutClicked,
-                onLogoutConfirmed = args.onLogoutConfirmed,
+
                 onDevicesClicked = args.onDevicesClicked,
                 onSecurityClicked = args.onSecurityClicked,
                 onSupportClicked = args.onSupportClicked,
                 onPersonalizationClicked = args.onPersonalizationClicked,
                 onAdvancedClicked = args.onAdvancedClicked,
-                onPlanClicked = args.onPlanClicked,
                 onStatsClicked = args.onStatsClicked,
             )
         }
@@ -221,11 +246,7 @@ fun AppScreen(
         sharedBackdrop = sharedBackgroundBackdrop,
         menuRowsBackdrop = sharedBackgroundBackdrop,
         liveGlassEnabled = liveGlassEnabled,
-        onLogoutClicked = viewModel::requestLogout,
-        onLogoutConfirmed = {
-            onDisconnectClicked()
-            viewModel.confirmDialog()
-        },
+
         onDevicesClicked = {
             openSharedDestination(AppDestination.DEVICES)
         },
@@ -241,60 +262,75 @@ fun AppScreen(
         onAdvancedClicked = {
             openSharedDestination(AppDestination.ADVANCED_SETTINGS)
         },
-        onPlanClicked = {
-            openSharedDestination(AppDestination.PLANS)
-        },
         onStatsClicked = {
             openSharedDestination(AppDestination.STATS)
         },
     )
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF07111A)),
+            .background(NokiBgBase),
     ) {
+        val safeBars = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+        val horizontal = safeBars.only(WindowInsetsSides.Horizontal)
+        val padding = horizontal.asPaddingValues()
+        val direction = LocalLayoutDirection.current
+        val safeWidth = maxWidth - padding.calculateLeftPadding(direction) - padding.calculateRightPadding(direction)
+        val tv = isTelevision
+        val tvHeader = tv && showSharedNavigation && !supportChatVisible && !plansCheckoutVisible
+        val selectedTabFocus = remember { FocusRequester() }
+        val contentFocus = remember { FocusRequester() }
+        val verticalPadding = safeBars.asPaddingValues()
+        val safeHeight = maxHeight - verticalPadding.calculateTopPadding() - verticalPadding.calculateBottomPadding()
+        val windowRail = navigationRail(safeWidth, maxHeight, safeHeight)
+        val rail = windowRail.takeIf { showSharedNavigation && !supportChatVisible && !plansCheckoutVisible }
+        val navigationMetrics = nokiAdaptiveMetrics(maxWidth)
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .then(
-                    if (showSharedNavigation && liveGlassEnabled) {
+                    if (!tv && rail == null && showSharedBottomNavigation && liveGlassEnabled && android.os.Build.VERSION.SDK_INT >= 31) {
                         Modifier.prismalGlassLayer(sharedBackdrop)
                     } else {
                         Modifier
                     },
                 ),
         ) {
-                if (showSharedNavigation) {
-                    BoxWithConstraints(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .then(
-                                if (liveGlassEnabled) {
-                                    Modifier.prismalGlassLayer(sharedBackgroundBackdrop)
-                                } else {
-                                    Modifier
-                                },
-                            ),
-                    ) {
-                        val scale = nokiAdaptiveMetrics(maxWidth).contentScale
-                    HomeBackground(
-                        liveGlassEnabled = liveGlassEnabled,
-                        showCenterShade = false,
-                    )
-                    PersonalizationBackgroundMedia(state.personalizationSettings.customBackground)
-                    if (liveGlassEnabled) AuroraOverlay(
-                        scale = scale,
-                        visible = shouldShowConnectedAurora(
-                            liveGlassEnabled = liveGlassEnabled,
-                            connected = state.connectionState == VpnConnectionState.CONNECTED,
-                            appearanceChooserVisible = appearanceChooserVisible,
-                        ),
-                        showTopLayer = state.currentDestination != AppDestination.SETTINGS,
+            // The authenticated menu shares one scene outside the navigation hosts.
+            BoxWithConstraints(
+                Modifier.fillMaxSize().then(
+                    if (liveGlassEnabled && android.os.Build.VERSION.SDK_INT >= 31) Modifier.prismalGlassLayer(sharedBackgroundBackdrop) else Modifier,
+                ),
+            ) {
+                if (menu) {
+                    val custom = state.personalizationSettings.customBackground?.takeIf { it.isNotBlank() }
+                    val wide = windowRail != null || useWideHome(maxWidth, maxHeight)
+                    val scene = if (custom == null && windowRail != null) {
+                        val inset = windowRail.panoramaInset(maxWidth, padding.calculateLeftPadding(direction))
+                        Modifier.background(NokiBgBase).padding(start = inset)
+                    } else Modifier.background(homeBackgroundColor(liveGlassEnabled))
+                    Box(Modifier.fillMaxSize().then(scene).then(if (frost) Modifier.blur(NokiPanoramaBlur) else Modifier)) {
+                        if (custom == null) {
+                            EarthViewport(
+                                homeEarthView(state, wide, animate = android.animation.ValueAnimator.areAnimatorsEnabled()),
+                                frosted = frost,
+                            )
+                        } else if (hostState.isAtLeast(Lifecycle.State.RESUMED)) {
+                            PersonalizationBackgroundMedia(custom)
+                        }
+                    }
+                    if (secondary) {
+                        Box(Modifier.fillMaxSize().background(if (frost) NokiPanoramaShade else NokiBgBase.copy(alpha = .90f)))
+                    }
+                }
+                if (appearanceChooserVisible && liveGlassEnabled) {
+                    AuroraOverlay(
+                        scale = nokiAdaptiveMetrics(maxWidth).contentScale,
+                        visible = shouldShowConnectedAurora(liveGlassEnabled, false, appearanceChooserVisible),
                     )
                 }
             }
-
             val destinationContent: @Composable (AppDestination) -> Unit = { destination ->
                     when (destination) {
                         AppDestination.SPLASH -> SplashScreen()
@@ -382,7 +418,7 @@ fun AppScreen(
                             viewModel = viewModel,
                             sharedBackdrop = sharedBackgroundBackdrop,
                             liveGlassEnabled = liveGlassEnabled,
-                            showBackground = !showSharedNavigation,
+                            showBackground = false,
                             onDone = if (initialOnboardingComplete) null else viewModel::goBack,
                         )
                         AppDestination.SITE_RULES_ALWAYS_ON -> SiteRulesScreen(
@@ -414,7 +450,7 @@ fun AppScreen(
                             state = state,
                             sharedBackdrop = sharedBackgroundBackdrop,
                             liveGlassEnabled = liveGlassEnabled,
-                            showBackground = !showSharedNavigation,
+                            showBackground = false,
                             onOpenChat = viewModel::openSupportChat,
                             onCloseChat = viewModel::closeSupportChat,
                             onRefreshChat = viewModel::refreshSupportChat,
@@ -456,7 +492,7 @@ fun AppScreen(
                                 openSharedDestination(AppDestination.PERSONALIZATION)
                             },
                             onPlansClicked = { openSharedDestination(AppDestination.PLANS) },
-                            onDevicesClicked = { openSharedDestination(AppDestination.DEVICES) },
+                            onDevicesClicked = { openSharedDestination(AppDestination.EXTRA_DEVICES) },
                             onSupportClicked = { openSharedDestination(AppDestination.SUPPORT) },
                             onSecurityClicked = { openSharedDestination(AppDestination.SECURITY) },
                             onNotificationsClicked = viewModel::openAppNotificationHistory,
@@ -464,6 +500,12 @@ fun AppScreen(
                             onApplyPromoCode = { viewModel.applyPromoCode(it) },
                             onClearPromoCode = viewModel::clearPromoCode,
                             onNotificationDeleted = viewModel::deleteAppNotification,
+                            onCampaignClicked = { historyCampaign = it },
+                            onRequestLogout = viewModel::requestLogout,
+                            onLogoutConfirmed = {
+                                onDisconnectClicked()
+                                viewModel.confirmDialog()
+                            },
                             onDeleteAccountClicked = viewModel::requestAccountDeletion,
                             onAccessDenied = viewModel::showCurrentDeviceAccessDenied,
                             onDismissDialog = viewModel::dismissDialog,
@@ -514,65 +556,81 @@ fun AppScreen(
                 }
             }
 
-            if (showSharedNavigation && state.isAuthenticated && !supportChatVisible) {
-                PullToRefreshBox(
-                    isRefreshing = state.isRefreshingData,
-                    onRefresh = {
-                        refreshVisibleScreenData(
-                            destination = state.currentDestination,
-                            refreshAllData = { latency -> viewModel.refreshAllData(refreshClientLatency = latency) },
-                            refreshIncyDevices = viewModel::refreshIncyDevices,
-                        )
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    appContent()
+            CompositionLocalProvider(
+                LocalNokiBackdrop provides sharedBackgroundBackdrop.takeIf { liveGlassEnabled },
+                LocalFrostedBackdrop provides sharedBackgroundBackdrop.takeIf { frost },
+                LocalNavigationRail provides rail,
+                LocalBottomNavigationMetrics provides navigationMetrics,
+            ) {
+                val frame = when {
+                    tvHeader -> Modifier.windowInsetsPadding(safeBars)
+                        .padding(start = 48.dp, end = 48.dp, top = 80.dp, bottom = 26.dp)
+                        .focusRequester(contentFocus).focusProperties {
+                            onExit = {
+                                if (requestedFocusDirection == FocusDirection.Up && showSharedBottomNavigation) {
+                                    selectedTabFocus.requestFocus()
+                                }
+                            }
+                        }.focusGroup()
+                    tv -> Modifier.windowInsetsPadding(safeBars).padding(horizontal = 48.dp, vertical = 26.dp)
+                    rail != null -> Modifier.windowInsetsPadding(horizontal)
+                        .padding(start = rail.contentStart, end = rail.margin)
+                    else -> Modifier
                 }
-            } else {
-                appContent()
+                Box(Modifier.fillMaxSize().then(frame)) {
+                    if (!tv && showSharedNavigation && state.isAuthenticated && !supportChatVisible) {
+                        PullToRefreshBox(
+                            isRefreshing = state.isRefreshingData,
+                            onRefresh = {
+                                refreshVisibleScreenData(
+                                    destination = state.currentDestination,
+                                    refreshAllData = { latency -> viewModel.refreshAllData(refreshClientLatency = latency) },
+                                    refreshIncyDevices = viewModel::refreshIncyDevices,
+                                )
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            appContent()
+                        }
+                    } else {
+                        appContent()
+                    }
+                }
             }
         }
 
         if (showSharedBottomNavigation) {
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding(),
-            ) {
-                val metrics = nokiAdaptiveMetrics(maxWidth)
-                val scale = metrics.contentScale
-                val density = LocalDensity.current
-                val navBarBottomInset = WindowInsets.navigationBars.getBottom(density)
-                val bottomNavYPx = with(density) {
-                    maxHeight.toPx() - navBarBottomInset - metrics.dp(60f).toPx() - metrics.dp(20f).toPx()
-                }
-                ProgressiveBottomBlur(
-                    modifier = Modifier
-                        .offset(y = with(density) { bottomNavYPx.toDp() })
-                        .fillMaxWidth()
-                        .height(metrics.dp(220f)),
-                    backdrop = sharedBackdrop,
-                    scale = scale,
-                    liveGlassEnabled = liveGlassEnabled,
+            val bar = if (tv) {
+                Modifier.align(Alignment.TopCenter).windowInsetsPadding(safeBars)
+                    .padding(start = 48.dp, end = 48.dp, top = 22.dp).fillMaxWidth().height(48.dp)
+            } else if (rail != null) {
+                Modifier.align(Alignment.CenterStart).windowInsetsPadding(safeBars)
+                    .padding(start = rail.start).width(rail.width).height(rail.height)
+            } else {
+                val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + navigationMetrics.navigationGap
+                BottomNavigationShade(
+                    modifier = Modifier.offset(y = maxHeight - bottom - navigationMetrics.navigationHeight)
+                        .fillMaxWidth().height(navigationMetrics.dp(220f)),
                 )
-                HomeBottomNavigation(
-                    modifier = Modifier
-                        .offset(x = metrics.screenX(21f), y = with(density) { bottomNavYPx.toDp() })
-                        .width(metrics.dp(370f))
-                        .height(metrics.dp(60f)),
-                    scale = scale,
-                    backdrop = sharedBackdrop,
-                    liveGlassEnabled = liveGlassEnabled,
-                    selectedTabIndex = selectedBottomTabIndex,
-                    hasUnreadAppNotifications = state.hasUnreadAppNotifications,
-                    isAndroidUpdateAvailable = state.isAndroidUpdateAvailable,
-                    onTabSelected = { index ->
-                        viewModel.openTopLevelScreen(
-                            PrimaryNavigationPolicy.destinationForTab(index),
-                        )
-                    },
-                )
+                Modifier.align(Alignment.BottomCenter).padding(bottom = bottom)
+                    .width(navigationMetrics.contentWidth).height(navigationMetrics.navigationHeight)
             }
+            HomeBottomNavigation(
+                modifier = bar,
+                scale = rail?.iconScale ?: navigationMetrics.navigationScale,
+                rail = rail,
+                selectedTabFocus = selectedTabFocus,
+                contentFocus = contentFocus,
+                backdrop = sharedBackdrop,
+                liveGlassEnabled = liveGlassEnabled,
+                language = state.personalizationSettings.language,
+                selectedTabIndex = selectedBottomTabIndex,
+                hasUnreadAppNotifications = state.hasUnreadAppNotifications,
+                isAndroidUpdateAvailable = state.isAndroidUpdateAvailable,
+                onTabSelected = { index ->
+                    viewModel.openTopLevelScreen(PrimaryNavigationPolicy.destinationForTab(index))
+                },
+            )
         }
 
         state.pendingAvatarCropUri?.let { sourceUri ->
@@ -597,6 +655,16 @@ fun AppScreen(
             )
         }
 
-        AppDialogHost(state, viewModel, onOpenVpnSettings)
+        CompositionLocalProvider(LocalNokiBackdrop provides sharedBackgroundBackdrop.takeIf { liveGlassEnabled }) {
+            AppDialogHost(state, viewModel, onOpenVpnSettings)
+            if (campaignUser != null) androidx.compose.runtime.key(campaignUser) {
+                CampaignHost(campaignUser, viewModel, state.personalizationSettings.language,
+                    resumed = hostState.isAtLeast(Lifecycle.State.RESUMED),
+                    blocked = state.inviteDeviceForm.pairingReview != null ||
+                        state.currentDestination == AppDestination.INVITE_QR_SCANNER ||
+                        state.pendingAvatarCropUri != null || state.androidUpdate.requiresUpdate,
+                    history = historyCampaign, onCloseHistory = { historyCampaign = null })
+            }
+        }
     }
 }

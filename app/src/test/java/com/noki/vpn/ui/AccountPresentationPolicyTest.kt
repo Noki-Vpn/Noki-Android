@@ -1,6 +1,8 @@
 package com.noki.vpn.ui
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
 import com.noki.vpn.AppUiState
 import com.noki.vpn.SettingsPreparedStatePolicy
 import com.noki.vpn.data.AppLanguage
@@ -19,6 +21,41 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AccountPresentationPolicyTest {
+    @Test
+    fun profileShowsOnlyExtraDeviceAllowanceWithMatchingUnits() {
+        val profile = UserProfile(
+            trafficUsedGb = 988.0, trafficLimitGb = 2000.0,
+            sharedTrafficUsedGb = 384.0, sharedTrafficLimitGb = 1024.0,
+        )
+        val state = AppUiState(userProfile = profile, personalizationSettings = PersonalizationSettings(language = AppLanguage.RU))
+        val shared = AccountPresentationPolicy.prepare(state).shared
+        assertEquals("640 ГБ · 62,5%", shared.summary)
+        assertEquals("640 ГБ", shared.remaining?.label)
+        assertEquals("384 ГБ", shared.used?.label)
+        assertEquals(.625f, shared.remainingFraction)
+        assertEquals("640 GB · 62.5%", SharedTraffic.from(profile, AppLanguage.EN).summary)
+    }
+
+    @Test
+    fun sharedAllowanceDrainsFromFullToEmptyAndNeverInventsAPercentage() {
+        fun traffic(used: Double?, limit: Double? = 10.0) = SharedTraffic.from(
+            UserProfile(sharedTrafficUsedGb = used, sharedTrafficLimitGb = limit), AppLanguage.RU,
+        )
+        assertEquals("10 ГБ · 100%", traffic(0.0).summary)
+        assertEquals(1f, traffic(0.0).remainingFraction)
+        assertEquals("7,5 ГБ · 75%", traffic(2.5).summary)
+        for (used in listOf(10.0, 12.0)) {
+            assertEquals("0 ГБ · 0%", traffic(used).summary)
+            assertEquals(0f, traffic(used).remainingFraction)
+        }
+        for (missing in listOf(traffic(null), traffic(-1.0), traffic(Double.NaN),
+            traffic(0.0, null), traffic(2.0, 0.0), traffic(0.0, Double.POSITIVE_INFINITY))) {
+            assertNull(missing.remainingFraction)
+            assertNull(missing.remainingPercent)
+        }
+        assertEquals("—", traffic(null, null).summary)
+    }
+
     @Test
     fun renewalRequiresActivePaidTierRegardlessOfBillingCycle() {
         val monthly = plan("plus-monthly", "plus", "Plus", null).copy(monthlyPriceRub = 250)
@@ -267,13 +304,14 @@ class AccountPresentationPolicyTest {
     }
 
     @Test
-    fun freePlanUsesBackendColorAndFreeSettingsUpgradeVariant() {
+    fun freePlanKeepsItsProfileButUsesTheSameThirtyDaySettingsChart() {
         val state = state(
             planCode = PlanCode.FREE,
             rawCode = "free",
             usedGb = 0.3,
             limitGb = 0.5,
             plan = plan(code = "free", tier = "free", title = "FREE", color = "#44CC88"),
+            dailyStats = listOf(DailyStats(date = today.toString(), rxBytes = 234L)),
         )
 
         val result = AccountPresentationPolicy.prepare(state, today)
@@ -283,13 +321,13 @@ class AccountPresentationPolicyTest {
         assertEquals(0xFF44CC88L, result.planColorArgb)
         assertEquals(AccountPlanTitleStyle.BackendColor, result.planTitleStyle)
         assertEquals("--", result.expirationDateLabel)
-        val settings = result.settingsTraffic as SettingsTrafficPresentation.FreeUpgrade
-        assertEquals("0,3 / 0,5 ГБ", settings.usageLabel)
-        assertEquals("Перейти на Plus", settings.actionLabel)
+        assertEquals("0,3 / 0,5 ГБ", result.usageLabel)
+        assertEquals("За 30 дней", result.settingsTraffic.lastThirtyDaysCaption)
+        assertEquals(List(29) { 0L } + 234L, result.settingsTraffic.dailyBytes)
     }
 
     @Test
-    fun paidSettingsAggregatesTodayAndRollingThirtyDays() {
+    fun paidSettingsChartCoversThirtyDaysIncludingToday() {
         val state = state(
             planCode = PlanCode.PRO,
             rawCode = "pro_monthly",
@@ -304,10 +342,11 @@ class AccountPresentationPolicyTest {
             ),
         )
 
-        val settings = AccountPresentationPolicy.prepare(state, today).settingsTraffic as
-            SettingsTrafficPresentation.PaidStats
+        val settings = AccountPresentationPolicy.prepare(state, today).settingsTraffic
 
-        assertEquals("1,56 ГБ", settings.todayLabel)
+        assertEquals(30, settings.dailyBytes.size)
+        assertEquals(1_670_000_000L, settings.dailyBytes.last())
+        assertEquals(3_670_000_000L, settings.dailyBytes.sum())
         assertEquals("3,42 ГБ", settings.lastThirtyDaysLabel)
         assertEquals("Статистика использования", settings.title)
     }
@@ -328,8 +367,8 @@ class AccountPresentationPolicyTest {
         assertEquals(100, result.remainingPercent)
         assertEquals("-- / ∞ GB", result.usageLabel)
         assertEquals("Used: -- GB of ∞ GB", result.usedExplanation)
-        val settings = result.settingsTraffic as SettingsTrafficPresentation.PaidStats
-        assertEquals("0 GB", settings.todayLabel)
+        val settings = result.settingsTraffic
+        assertEquals(List(30) { 0L }, settings.dailyBytes)
         assertEquals("0 GB", settings.lastThirtyDaysLabel)
     }
 
@@ -370,6 +409,81 @@ class AccountPresentationPolicyTest {
                 state,
             ),
         )
+    }
+
+    @Test
+    fun catalogUsesEachOffersBadgeColorIncludingTheSelectedBillingPeriod() {
+        val monthly = plan("plus-monthly", "plus", "Plus", " #89DCFF ").copy(monthlyPriceRub = 500)
+        val yearly = monthly.copy(code = "plus-yearly", badgeColor = "#80FFCE59", yearlyMonthlyPriceRub = 425)
+        val checkout = requireNotNull(checkoutPlanForCycle(listOf(monthly, yearly), monthly.code, BillingCycle.YEARLY))
+        assertEquals(Color(0xFF89DCFF), planTint(monthly))
+        assertEquals(Color(0xFFFFCE59), planTint(checkout))
+        assertEquals(planTint(checkout), planForeground(planTint(checkout)))
+        for (invalid in listOf(null, " ", "not-a-color")) {
+            assertEquals(NokiAccentPrimary, planTint(monthly.copy(badgeColor = invalid)))
+        }
+    }
+
+    @Test
+    fun catalogKeepsDarkColorsInTheGradientAndContrastingTextOnGlass() {
+        val offer = plan("custom", "custom", "Custom", "#070899")
+        assertEquals(Color(0xFF070899), planTint(offer))
+        for (raw in listOf("#070899", "#000000", "#FFFFFF", "#12AABB", "#FF0000", "#7AE7C7")) {
+            val tint = planTint(offer.copy(badgeColor = raw))
+            val foreground = planForeground(tint)
+            for (panel in listOf(NokiBgLighter, Color(0xFF464B49))) {
+                val header = tint.copy(alpha = .20f).compositeOver(panel)
+                val badge = planBadgeTint(tint).compositeOver(header)
+                assertTrue(raw, (foreground.luminance() + .05f) / (header.luminance() + .05f) >= 3f)
+                assertTrue(raw, (foreground.luminance() + .05f) / (panel.luminance() + .05f) >= 4.5f)
+                assertTrue(raw, (NokiOnAccent.luminance() + .05f) / (badge.luminance() + .05f) >= 4.5f)
+            }
+        }
+    }
+
+    @Test
+    fun catalogAndCheckoutExcludeFreeOffersEvenWhenTheSelectedPeriodHasNoPaidPlans() {
+        val monthly = plan("plus-monthly", "plus", "Plus", null).copy(monthlyPriceRub = 500)
+        val yearly = monthly.copy(code = "plus-yearly", yearlyMonthlyPriceRub = 425, monthlyPriceRub = 5100)
+        val hidden = listOf(
+            monthly.copy(code = "trial", monthlyPriceRub = 0),
+            monthly.copy(code = "free-plus", tier = "plus"),
+            yearly.copy(code = "promo", tier = "FREE"),
+            yearly.copy(code = "free_yearly"),
+        )
+        for (cycle in BillingCycle.entries) {
+            assertTrue(PlanCatalogPolicy.visiblePlans(hidden, cycle).isEmpty())
+            assertEquals(listOf(monthly), PlanCatalogPolicy.visiblePlans(hidden + monthly, cycle))
+            val offers = hidden + monthly + yearly
+            assertEquals(listOf(if (cycle == BillingCycle.MONTHLY) monthly else yearly),
+                PlanCatalogPolicy.visiblePlans(offers, cycle))
+            hidden.forEach { assertNull(checkoutPlanForCycle(offers, it.code, cycle)) }
+        }
+    }
+
+    @Test
+    fun trafficBarsAndSummaryUseTheSameCalendarPeriodAndIgnoreInvalidOrFutureDays() {
+        val rows = listOf(
+            DailyStats(date = "2026-07-12", rxBytes = 10L, txBytes = 4L),
+            DailyStats(date = "2026-07-12", rxBytes = 2L),
+            DailyStats(date = "2026-07-06", rxBytes = 2L),
+            DailyStats(date = "2026-07-01", rxBytes = 7L),
+            DailyStats(date = "2026-01-01", txBytes = 9L),
+            DailyStats(date = "2026-07-13", rxBytes = 100L),
+            DailyStats(date = "2025-12-31", rxBytes = 100L),
+            DailyStats(date = "invalid", txBytes = 100L),
+        )
+        fun checkBars(period: StatsPeriod, expected: List<Long>) {
+            val result = aggregateDailyStats(rows, period, today, AppLanguage.RU)
+            assertEquals(expected, result.bars.map { it.bytes })
+            assertEquals(expected.sum(), result.totalBytes)
+        }
+        checkBars(StatsPeriod.TODAY, listOf(12L, 4L))
+        checkBars(StatsPeriod.WEEK, listOf(2L, 0L, 0L, 0L, 0L, 0L, 16L))
+        checkBars(StatsPeriod.MONTH, List(31) { when (it) { 0 -> 7L; 5 -> 2L; 11 -> 16L; else -> 0L } })
+        checkBars(StatsPeriod.YEAR, List(12) { when (it) { 0 -> 9L; 6 -> 25L; else -> 0L } })
+        val leap = aggregateDailyStats(emptyList(), StatsPeriod.MONTH, LocalDate.of(2024, 2, 29), AppLanguage.EN)
+        assertEquals("29", leap.bars.single { it.current }.label)
     }
 
     @Test

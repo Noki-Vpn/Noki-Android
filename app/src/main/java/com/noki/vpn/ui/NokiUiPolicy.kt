@@ -1,13 +1,26 @@
 package com.noki.vpn.ui
 
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.unit.dp
+
 internal object NokiUiKitPolicy {
-    const val panelCornerRadiusDp = 24f
-    const val actionCornerRadiusDp = 18f
+    val panelShape = RoundedCornerShape(22.dp)
+    val panoramaShape = RoundedCornerShape(20.dp)
+    val actionShape = RoundedCornerShape(18.dp)
+    val fieldShape = RoundedCornerShape(16.dp)
+    val rowInset = 16.dp
+    val rowHeight = 54.dp
+    val fieldHeight = 52.dp
+    val choiceSize = 22.dp
+    val choiceStroke = 2.dp
+    const val toggleWidthDp = 40f
+    const val toggleHeightDp = 22f
+    const val toggleInsetDp = 3f
+
     const val simpleSurfaceShadowAlpha = 0.08f
     const val homeLocationHeightDp = 90f
-    const val homeLocationRadiusDp = 20f
-    const val homeLocationPaddingDp = 20f
-    const val homeLocationFlagSizeDp = 50f
+    const val homeLocationPaddingDp = 15f
+    const val homeLocationFlagSizeDp = 55f
     const val homeServerItemHeightDp = 90f
     const val homeServerItemFlagSizeDp = 46f
     const val homeServerItemHorizontalPaddingDp = 20f
@@ -21,24 +34,10 @@ internal object NokiUiKitPolicy {
     const val homeServerDropdownHandleTouchHeightDp = 56f
     const val homeServerDropdownHandleBottomPaddingDp = 20f
     const val homeServerDropdownContentHandleGapDp = 24f
-    const val homeMetricsHeightDp = 120f
-    const val homeMetricsColumnWidthDp = 174.1467f
-    const val homeMetricsColumnGapDp = 21f
-    const val homeMetricsRowHeightDp = 60f
-    const val homeMetricsRowRadiusDp = 15f
-    const val homeMetricsDividerInsetDp = 4.71f
-    const val homeQuickPillHeightDp = 48f
-    const val advancedProtocolToggleCardHeightDp = 70f
-    const val advancedManualProtocolCardHeightDp = 76f
+    const val homeMetricsHeightDp = 42f
+    const val homeQuickPillHeightDp = 56f
+    const val homePowerHeightDp = 81f
     const val settingsInlineActionHeightDp = 42f
-    const val planActionButtonHeightDp = 56f
-    const val advancedFilterOptionHeightDp = 50f
-    const val advancedFilterOptionGapDp = 10f
-    const val advancedFilterOptionRadiusDp = actionCornerRadiusDp
-    const val appFilterApplyBottomClearanceDp = 20f
-    const val appFilterContentBottomExtensionDp = 8f
-    const val settingsDialogGlassBlurRadiusDp = 16f
-    const val bottomProgressiveBlurRadiusDp = 16f
+    val dialogShape = RoundedCornerShape(24.dp)
     const val primaryNavigationContentGapDp = 14f
-    const val appFilterUsesSharedLiquidToggle = true
 }

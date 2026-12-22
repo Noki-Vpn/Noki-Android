@@ -108,6 +108,8 @@ class VpnSessionCoordinator(
                 excludeNokiNv = true), selected)
             if (!VpnProfileValidator.isUsable(prepared.settings)) throw UnusableFreshProfileException()
             return@withContext prepared.copy(settings = prepared.settings.copy(
+                profile = prepared.settings.profile.copy(ipv6EgressAvailable = entry.entryRouteDualStackAvailable &&
+                    exit.entryRouteDualStackAvailable && exit.ipv6EgressAvailable),
                 advancedSettings = prepared.settings.advancedSettings.copy(multiHop = route),
                 userProfile = prepared.settings.userProfile.copy(selectedServerCode = entry.locationCode, actualCountryCode = exit.countryCode),
             ))

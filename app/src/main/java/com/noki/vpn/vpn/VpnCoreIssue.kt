@@ -7,6 +7,7 @@ enum class VpnCoreIssue(
 ) {
     DNS_TIMEOUT("dns_timeout"),
     PROXY_TCP_TIMEOUT("proxy_tcp_timeout"),
+    MEASUREMENT_BUSY("measurement_busy"),
     ENTRY_ROUTE_EXIT_REJECTED("entry_route_exit_rejected"),
     ENTRY_ROUTE_NO_HANDSHAKE("entry_route_no_handshake");
 
@@ -15,6 +16,7 @@ enum class VpnCoreIssue(
             var current: Throwable? = error
             while (current != null) {
                 when (current.message) {
+                    "measurement is busy" -> return MEASUREMENT_BUSY
                     ENTRY_ROUTE_EXIT_REJECTED.logMessage -> return ENTRY_ROUTE_EXIT_REJECTED
                     ENTRY_ROUTE_NO_HANDSHAKE.logMessage -> return ENTRY_ROUTE_NO_HANDSHAKE
                 }

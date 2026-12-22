@@ -13,6 +13,7 @@ object AccountRecoveryStateReducer {
     }
 
     sealed interface SubmitTransition {
+        data object RequestCode : SubmitTransition
         data class UpdateState(val state: AppUiState) : SubmitTransition
         data class VerifyCode(
             val state: AppUiState,
@@ -31,7 +32,7 @@ object AccountRecoveryStateReducer {
         isValidEmail: (String) -> Boolean,
     ): CodeRequestTransition {
         val form = current.passwordRecoveryForm
-        if (!form.showCodeField) return CodeRequestTransition.Noop
+        if (form.passwordStepVisible) return CodeRequestTransition.Noop
         val validationError = AccountRecoveryCoordinator.validateEmail(
             email = form.email,
             language = language,
@@ -63,6 +64,7 @@ object AccountRecoveryStateReducer {
             passwordRecoveryForm = current.passwordRecoveryForm.copy(
                 isCodeSending = false,
                 codeSent = true,
+                showCodeField = true,
                 codeCooldownSeconds = cooldownSeconds.coerceAtLeast(0),
                 error = null,
             ),
@@ -85,26 +87,12 @@ object AccountRecoveryStateReducer {
     fun submit(
         current: AppUiState,
         language: AppLanguage,
-        isValidEmail: (String) -> Boolean,
     ): SubmitTransition {
         val form = current.passwordRecoveryForm
         if (form.isSubmitting || form.isCodeSending) {
             return SubmitTransition.UpdateState(current)
         }
-        if (!form.showCodeField) {
-            val error = AccountRecoveryCoordinator.validateEmail(
-                email = form.email,
-                language = language,
-                isValidEmail = isValidEmail,
-            )
-            return SubmitTransition.UpdateState(
-                if (error != null) {
-                    current.copy(passwordRecoveryForm = form.copy(error = error))
-                } else {
-                    current.copy(passwordRecoveryForm = form.copy(showCodeField = true, error = null))
-                },
-            )
-        }
+        if (!form.showCodeField) return SubmitTransition.RequestCode
 
         if (!form.passwordStepVisible) {
             val error = AccountRecoveryCoordinator.validateCode(form, language)

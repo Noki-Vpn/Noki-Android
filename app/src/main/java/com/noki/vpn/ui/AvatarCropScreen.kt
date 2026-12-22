@@ -321,13 +321,15 @@ private fun AvatarCropActionButton(
     primary: Boolean = false,
 ) {
     val metrics = nokiAdaptiveMetrics(LocalConfiguration.current.screenWidthDp.dp)
-    val background = if (primary) Color(0xFF75E7C3) else Color(0xFF132635)
-    val content = if (primary) Color(0xFF07111A) else Color(0xFFF4FBFF)
+    val fill = nokiActionFill(primary, enabled = true)
+    val background = if (primary) fill else nokiPanelColor(fill)
+    val content = nokiActionText(primary, enabled = true)
+    val shape = RoundedCornerShape(metrics.dp(18f))
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(metrics.dp(18f)))
-            .background(if (enabled) background else background.copy(alpha = 0.35f))
-            .clickable(
+            .clip(shape)
+            .nokiActionBackground(background, alpha = if (enabled) 1f else .35f)
+            .nokiFocus(shape).clickable(
                 enabled = enabled,
                 indication = null,
                 interactionSource = remember { MutableInteractionSource() },
@@ -350,7 +352,7 @@ private fun AvatarCropActionButton(
 private fun AvatarCropText(
     text: String,
     modifier: Modifier = Modifier,
-    color: Color = Color(0xFFF4FBFF),
+    color: Color = NokiTextPrimary,
     fontSize: Float,
     lineHeight: Float,
     fontWeight: FontWeight = FontWeight.Normal,

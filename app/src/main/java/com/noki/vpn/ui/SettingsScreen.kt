@@ -1,78 +1,46 @@
 package com.noki.vpn.ui
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.noki.vpn.AppDialog
+import androidx.compose.ui.unit.sp
 import com.noki.vpn.AppDestination
 import com.noki.vpn.AppUiState
 import com.noki.vpn.MainViewModel
 import com.noki.vpn.R
-import com.noki.vpn.data.AppLanguage
 import com.styropyr0.prismal.sources.PrismalGlassLayer
 import com.styropyr0.prismal.sources.prismalGlassLayer
-import com.styropyr0.prismal.sources.rememberPrismalGlassLayer
-import com.styropyr0.prismal.drawPrismalGlass
-import com.styropyr0.prismal.effects.prismalBlur
-import com.styropyr0.prismal.effects.colorControls
-import com.styropyr0.prismal.effects.prismalLens
-import com.styropyr0.prismal.specular.PrismalSpecular
-
-private const val SettingsDesignTopInset = 44f
 
 private data class SettingsMenuRowSpec(
-    val key: String,
     val iconRes: Int,
-    val iconWidth: Float,
-    val iconHeight: Float,
     val title: String,
     val showBadge: Boolean = false,
     val onClick: () -> Unit,
 )
 
-internal val SettingsBgBase = Color(0xFF07111A)
-internal val SettingsBgLighter = Color(0xFF0D1B2A)
-internal val SettingsBgSoft = Color(0xFF132635)
-internal val SettingsTextPrimary = Color(0xFFF4FBFF)
-internal val SettingsTextSecondary = Color(0xFF9FB6C5)
-internal val SettingsTextMuted = Color(0xFF6E8797)
-internal val SettingsAccentPrimary = Color(0xFF7AE7C7)
-internal val SettingsAccentSecondary = Color(0xFF8CC8FF)
-internal val SettingsAccentStrong = Color(0xFF42D6A4)
-internal val SettingsStroke = Color(0xFF29404E)
-internal val SettingsError = Color(0xFFFF6B6B)
+internal val SettingsBgBase = NokiBgBase
+internal val SettingsBgLighter = NokiBgLighter
+internal val SettingsBgSoft = NokiBgSoft
+internal val SettingsTextPrimary = NokiTextPrimary
+internal val SettingsTextSecondary = NokiTextSecondary
+internal val SettingsTextMuted = NokiTextMuted
+internal val SettingsAccentPrimary = NokiAccentPrimary
+internal val SettingsAccentSecondary = NokiAccentPrimary
+internal val SettingsStroke = NokiStroke
+internal val SettingsError = NokiError
 internal val SettingsNoFontPaddingTextStyle = TextStyle(
     platformStyle = PlatformTextStyle(includeFontPadding = false),
 )
@@ -91,10 +59,7 @@ fun SettingsScreen(
     onAdvancedClicked: () -> Unit = { viewModel.openScreen(AppDestination.ADVANCED_SETTINGS) },
     onPersonalizationClicked: () -> Unit = { viewModel.openScreen(AppDestination.PERSONALIZATION) },
     onSupportClicked: () -> Unit = { viewModel.openScreen(AppDestination.SUPPORT) },
-    onPlanClicked: () -> Unit = { viewModel.openScreen(AppDestination.PLANS) },
     onStatsClicked: () -> Unit = { viewModel.openScreen(AppDestination.STATS) },
-    onLogoutClicked: () -> Unit = viewModel::requestLogout,
-    onLogoutConfirmed: () -> Unit = viewModel::confirmDialog,
 ) {
     CompositionLocalProvider(LocalTextStyle provides SettingsNoFontPaddingTextStyle) {
         val destinationVisibility = LocalSharedDestinationVisibility.current
@@ -111,78 +76,49 @@ fun SettingsScreen(
             val trafficPresentation = remember(state) {
                 AccountPresentationPolicy.prepare(state).settingsTraffic
             }
-            val hasSettingsModal = state.dialog == AppDialog.Logout || state.dialog == AppDialog.AccessDenied
-            val modalBackdrop = if (effectiveLiveGlassEnabled && hasSettingsModal) {
-                rememberPrismalGlassLayer {
-                    drawRect(SettingsBgBase)
-                    drawContent()
-                }
-            } else {
-                null
-            }
-            val metrics = nokiAdaptiveMetrics(maxWidth)
+            val tv = isTelevision
+            val rail = LocalNavigationRail.current
+            val wide = useTwoPaneMenu(maxWidth, maxHeight)
+            val metrics = primaryMetrics(if (wide) maxWidth * .5f else maxWidth)
             val scale = metrics.contentScale
-            val menuScale = scale.coerceAtLeast(1f)
+            val compact = wide && maxHeight < 600.dp
+            val menuScale = if (compact) 1f else scale.coerceIn(1f, 1.12f)
             val density = LocalDensity.current
             val navigationBottomInset = with(density) {
                 WindowInsets.navigationBars.getBottom(this).toDp()
             }
-            val contentBottomReserve = navigationBottomInset +
-                metrics.dp(60f) +
-                metrics.dp(20f) +
+            val contentBottomReserve = if (tv) 0.dp else navigationBottomInset +
+                metrics.bottomNavigationSpace +
                 metrics.dp(NokiUiKitPolicy.primaryNavigationContentGapDp)
             val language = preparedSettings.language
             val isInvitedDevice = preparedSettings.isInvitedDevice
             val denyCurrentDeviceAccess = { viewModel.showCurrentDeviceAccessDenied() }
             val settingsMenuRows = listOf(
                 SettingsMenuRowSpec(
-                    key = "devices",
                     iconRes = R.drawable.settings_devices_icon,
-                    iconWidth = 25f,
-                    iconHeight = 25f,
                     title = preparedSettings.devicesTitle,
                     onClick = if (isInvitedDevice) denyCurrentDeviceAccess else onDevicesClicked,
                 ),
                 SettingsMenuRowSpec(
-                    key = "advanced",
                     iconRes = R.drawable.settings_advanced_icon,
-                    iconWidth = 24f,
-                    iconHeight = 25f,
                     title = preparedSettings.advancedTitle,
                     onClick = onAdvancedClicked,
                 ),
                 SettingsMenuRowSpec(
-                    key = "security",
                     iconRes = R.drawable.settings_security_icon,
-                    iconWidth = 22f,
-                    iconHeight = 25f,
                     title = preparedSettings.securityTitle,
                     showBadge = preparedSettings.showSecurityUpdateBadge,
                     onClick = onSecurityClicked,
                 ),
                 SettingsMenuRowSpec(
-                    key = "support",
-                    iconRes = R.drawable.settings_support_icon,
-                    iconWidth = 23f,
-                    iconHeight = 25f,
-                    title = preparedSettings.supportTitle,
-                    onClick = onSupportClicked,
-                ),
-                SettingsMenuRowSpec(
-                    key = "personalization",
                     iconRes = R.drawable.settings_personalization_icon,
-                    iconWidth = 23.26f,
-                    iconHeight = 25f,
                     title = preparedSettings.personalizationTitle,
                     onClick = onPersonalizationClicked,
                 ),
                 SettingsMenuRowSpec(
-                    key = "logout",
-                    iconRes = R.drawable.settings_logout_icon,
-                    iconWidth = 23f,
-                    iconHeight = 25f,
-                    title = preparedSettings.logoutTitle,
-                    onClick = onLogoutClicked,
+                    iconRes = R.drawable.settings_support_icon,
+                    title = preparedSettings.supportTitle,
+                    onClick = onSupportClicked,
                 ),
             )
 
@@ -202,92 +138,69 @@ fun SettingsScreen(
                 }
             }
 
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .then(
-                        if (effectiveLiveGlassEnabled && modalBackdrop != null) {
-                            Modifier.prismalGlassLayer(modalBackdrop)
-                        } else {
-                            Modifier
-                        },
-                    ),
-            ) {
-                LazyColumn(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .width(metrics.contentWidth)
-                        .statusBarsPadding(),
-                    contentPadding = PaddingValues(
-                        top = metrics.dp(20f),
-                        bottom = contentBottomReserve,
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(metrics.dp(15f)),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    item(key = "settings-summary", contentType = "settings-summary") {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(metrics.dp(15f)),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            SettingsProfileCardAdaptive(
-                                preparedState = preparedSettings,
-                                liveGlassEnabled = effectiveLiveGlassEnabled,
-                                scale = scale,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(metrics.dp(128f)),
-                                onPlanClicked = onPlanClicked,
-                            )
-
-                            SettingsTrafficCardAdaptive(
-                                presentation = trafficPresentation,
-                                scale = scale,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(metrics.dp(130f)),
-                                onPlanClicked = onPlanClicked,
-                                onStatsClicked = onStatsClicked,
-                            )
-                        }
-                    }
-
-                    items(
-                        items = settingsMenuRows,
-                        key = { it.key },
-                        contentType = { "settings-menu-row" },
-                    ) { row ->
+            Box(Modifier.fillMaxSize()) {
+                @Composable fun Summary() {
+                    SettingsTrafficCardAdaptive(trafficPresentation, menuBackdrop.takeIf { effectiveLiveGlassEnabled },
+                        onStatsClicked)
+                }
+                val spacing = if (compact) 10.dp else 12.dp
+                @Composable fun Menu(rows: List<SettingsMenuRowSpec>) {
+                    rows.forEach { row ->
                         SettingsMenuRowAdaptive(
-                            iconRes = row.iconRes,
-                            iconWidth = row.iconWidth,
-                            iconHeight = row.iconHeight,
-                            title = row.title,
-                            backdrop = menuBackdrop,
-                            liveGlassEnabled = effectiveLiveGlassEnabled,
-                            scale = menuScale,
-                            showBadge = row.showBadge,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(settingsDp(80f, menuScale)),
-                            onClick = row.onClick,
+                            row.iconRes, row.title, row.showBadge,
+                            menuBackdrop.takeIf { effectiveLiveGlassEnabled }, menuScale, compact, row.onClick,
                         )
+                    }
+                }
+                val frame = when {
+                    tv -> Modifier.fillMaxWidth().padding(horizontal = 12.dp)
+                    rail != null -> Modifier.widthIn(max = 1040.dp).fillMaxWidth()
+                    wide -> Modifier.widthIn(max = 1024.dp).fillMaxWidth(.90f)
+                    else -> Modifier.width(metrics.contentWidth)
+                }
+                val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+                val room = (this@BoxWithConstraints.maxHeight - top - contentBottomReserve).coerceAtLeast(0.dp)
+                Column(Modifier.align(Alignment.TopCenter).statusBarsPadding().then(frame)
+                    .verticalScroll(rememberScrollState()).padding(bottom = contentBottomReserve)
+                    .heightIn(min = if (tv) this@BoxWithConstraints.maxHeight else if (rail != null) room else 0.dp)
+                    .padding(top = if (tv) 0.dp else 16.dp), verticalArrangement = Arrangement.Center) {
+                    Text(tr(language, "Настройки", "Settings"), fontSize = if (tv) 27.sp else 24.sp, lineHeight = 34.sp,
+                        fontWeight = FontWeight.Medium, color = NokiTextPrimary)
+                    Spacer(Modifier.height(if (compact) 16.dp else 20.dp))
+                    if (tv) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(32.dp)) {
+                            Column(Modifier.weight(384f)) { Summary() }
+                            Column(Modifier.weight(424f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Menu(settingsMenuRows)
+                            }
+                        }
+                    } else if (wide) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(rail?.columnGap ?: 28.dp)) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(spacing)) {
+                                Summary()
+                                Menu(settingsMenuRows.takeLast(2))
+                            }
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(spacing)) {
+                                Menu(settingsMenuRows.take(3))
+                            }
+                        }
+                    } else {
+                        Summary()
+                        Spacer(Modifier.height(20.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(spacing)) { Menu(settingsMenuRows) }
                     }
                 }
             }
 
-            if (showBottomNavigation) {
+            if (showBottomNavigation && !tv) {
                 HomeBottomNavigation(
-                    modifier = Modifier
-                        .offset(
-                            x = metrics.screenX(21f),
-                            y = settingsDp(803f - SettingsDesignTopInset, scale),
-                        )
-                        .width(metrics.dp(370f))
-                        .height(settingsDp(60f, scale)),
-                    scale = scale,
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                        .padding(bottom = navigationBottomInset + metrics.navigationGap)
+                        .width(metrics.contentWidth).height(metrics.navigationHeight),
+                    scale = metrics.navigationScale,
                     backdrop = backdrop,
                     liveGlassEnabled = effectiveLiveGlassEnabled,
+                    language = language,
                     selectedTabIndex = 2,
                     hasUnreadAppNotifications = state.hasUnreadAppNotifications,
                     isAndroidUpdateAvailable = state.isAndroidUpdateAvailable,
@@ -298,142 +211,6 @@ fun SettingsScreen(
                     },
                 )
             }
-
-            if (state.dialog == AppDialog.Logout) {
-                SettingsLogoutConfirmDialog(
-                    language = language,
-                    scale = scale,
-                    backdrop = modalBackdrop,
-                    liveGlassEnabled = effectiveLiveGlassEnabled,
-                    onDismiss = viewModel::dismissDialog,
-                    onConfirm = onLogoutConfirmed,
-                )
-            }
-            if (state.dialog == AppDialog.AccessDenied) {
-                SettingsAccessDeniedDialog(
-                    language = language,
-                    scale = scale,
-                    backdrop = modalBackdrop,
-                    liveGlassEnabled = effectiveLiveGlassEnabled,
-                    onDismiss = viewModel::dismissDialog,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-internal fun SettingsAccessDeniedDialog(
-    language: AppLanguage,
-    scale: Float,
-    backdrop: PrismalGlassLayer?,
-    liveGlassEnabled: Boolean,
-    onDismiss: () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.28f))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onDismiss,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        val shape = RoundedCornerShape(settingsDp(20f, scale))
-        Column(
-            modifier = Modifier
-                .width(settingsDp(330f, scale))
-                .clip(shape)
-                .then(
-                    if (liveGlassEnabled && backdrop != null) {
-                        Modifier.drawPrismalGlass(
-                            backdrop = backdrop,
-                            shape = { shape },
-                            effects = {
-                                colorControls(
-                                    saturation = 1.5f,
-                                    contrast = 1f,
-                                    brightness = -0.1f,
-                                )
-                                prismalBlur(settingsDp(NokiUiKitPolicy.settingsDialogGlassBlurRadiusDp, scale).toPx())
-                                prismalLens(
-                                    settingsDp(8f, scale).toPx(),
-                                    settingsDp(10f, scale).toPx(),
-                                )
-                            },
-                            specular = {
-                                PrismalSpecular.Default.copy(alpha = 0.22f)
-                            },
-                            onDrawSurface = {
-                                drawRect(SettingsBgLighter.copy(alpha = 0.42f))
-                            },
-                        )
-                    } else {
-                        Modifier.background(
-                            glassSurfaceColor(SettingsBgLighter.copy(alpha = 0.42f), liveGlassEnabled),
-                            shape,
-                        )
-                    },
-                )
-                .then(
-                    if (liveGlassEnabled) {
-                        Modifier.background(SettingsBgLighter.copy(alpha = 0.42f), shape)
-                    } else {
-                        Modifier
-                    },
-                )
-                .then(
-                    if (liveGlassEnabled) {
-                        Modifier.border(BorderStroke(1.dp, SettingsStroke.copy(alpha = 0.9f)), shape)
-                    } else {
-                        Modifier
-                    },
-                )
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
-                )
-                .padding(
-                    horizontal = settingsDp(20f, scale),
-                    vertical = settingsDp(20f, scale),
-                ),
-            verticalArrangement = Arrangement.spacedBy(settingsDp(18f, scale)),
-            horizontalAlignment = Alignment.Start,
-        ) {
-            SettingsText(
-                text = tr(language, "Нет доступа", "No access"),
-                fontSize = 18f,
-                lineHeight = 21.6f,
-                letterSpacing = 0.18f,
-                color = SettingsTextPrimary,
-                fontWeight = FontWeight.SemiBold,
-                scale = scale,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            SettingsText(
-                text = tr(
-                    language,
-                    "На данном устройстве нет доступа к этому разделу.",
-                    "This device does not have access to this section.",
-                ),
-                fontSize = 12f,
-                lineHeight = 16f,
-                letterSpacing = 0.12f,
-                color = SettingsTextSecondary,
-                scale = scale,
-                modifier = Modifier.fillMaxWidth(),
-                maxLines = 3,
-            )
-            SettingsDialogButton(
-                text = tr(language, "Понятно", "OK"),
-                scale = scale,
-                isDanger = false,
-                modifier = Modifier.fillMaxWidth(),
-                onClick = onDismiss,
-            )
         }
     }
 }

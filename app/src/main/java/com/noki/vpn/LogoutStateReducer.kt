@@ -1,6 +1,7 @@
 package com.noki.vpn
 
 import com.noki.vpn.data.AppLanguage
+import com.noki.vpn.data.RuntimeProfilePolicy
 import com.noki.vpn.data.UserProfile
 import com.noki.vpn.data.VpnConnectionState
 
@@ -26,6 +27,7 @@ object LogoutStateReducer {
             ),
             devices = emptyList(),
             ruForeignNodes = emptyList(),
+            endpointOptions = emptyList(),
             endpointOptionsCountryCode = null,
             appNotificationHistory = emptyList(),
             hasUnreadAppNotifications = false,
@@ -50,7 +52,7 @@ object LogoutStateReducer {
             } else {
                 "You are signed out"
             },
-            profile = current.profile.copy(uuid = ""),
+            profile = RuntimeProfilePolicy.profileAfterServerSelection(current.profile),
         )
     }
 }

@@ -1,77 +1,58 @@
 package com.noki.vpn.ui
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.semantics.selected
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupProperties
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.noki.vpn.AppUiState
 import com.noki.vpn.data.AppLanguage
 import com.noki.vpn.data.DailyStats
-import kotlinx.coroutines.delay
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.temporal.TemporalAdjusters
 import java.util.Locale
+import kotlinx.coroutines.delay
 
-private val StatsBgBase = Color(0xFF07111A)
-private val StatsBgLighter = Color(0xFF0D1B2A)
-private val StatsBgSoft = Color(0xFF132635)
-private val StatsTextPrimary = Color(0xFFF4FBFF)
-private val StatsTextSecondary = Color(0xFF9FB6C5)
-private val StatsAccent = Color(0xFF7AE7C7)
-private val StatsStroke = Color(0xFF29404E)
+private val StatsBgBase = NokiBgBase
+private val StatsTextPrimary = NokiTextPrimary
+private val StatsTextSecondary = NokiTextSecondary
+private val StatsAccent = NokiAccentPrimary
 private val StatsNoFontPaddingTextStyle = TextStyle(
     platformStyle = PlatformTextStyle(includeFontPadding = false),
 )
 
-private enum class StatsPeriod {
+internal enum class StatsPeriod {
     TODAY,
     WEEK,
     MONTH,
@@ -88,77 +69,31 @@ fun StatsScreen(
     val language = state.personalizationSettings.language
     var selectedPeriod by rememberSaveable { androidx.compose.runtime.mutableStateOf(StatsPeriod.WEEK) }
 
-    LaunchedEffect(Unit) {
-        onRefreshStats()
-        while (true) {
-            delay(60_000L)
-            onRefreshStats()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val refresh by rememberUpdatedState(onRefreshStats)
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                refresh()
+                delay(60_000L)
+            }
         }
     }
 
     CompositionLocalProvider(LocalTextStyle provides StatsNoFontPaddingTextStyle) {
-        BoxWithConstraints(
-            modifier = Modifier
-                .fillMaxSize()
-                .then(if (showBackground) Modifier.background(StatsBgBase) else Modifier)
-                .statusBarsPadding(),
-        ) {
-            val metrics = nokiAdaptiveMetrics(maxWidth)
-            val density = LocalDensity.current
-            val panelX = metrics.contentStart
-            val panelWidth = metrics.contentWidth
-            val headerTop = metrics.dp(48f)
-            val subtitleTop = headerTop + metrics.dp(32f)
-            val contentTop = headerTop + metrics.dp(68f)
-            val navBarBottomInset = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
-            val bottomNavTop = maxHeight - navBarBottomInset - metrics.dp(60f) - metrics.dp(20f)
-
-            if (showBackground) {
-                HomeBackground(liveGlassEnabled = liveGlassEnabled)
-            }
-
-            StatsText(
-                text = tr(language, "Статистика", "Statistics"),
-                fontSize = 24f,
-                lineHeight = 28.8f,
-                color = StatsTextPrimary,
-                modifier = Modifier
-                    .offset(x = panelX, y = headerTop)
-                    .width(panelWidth),
-            )
-            StatsText(
-                text = tr(language, "Сводка использования", "Usage summary"),
-                fontSize = 12f,
-                lineHeight = 14.4f,
-                color = StatsTextSecondary,
-                modifier = Modifier
-                    .offset(x = panelX, y = subtitleTop)
-                    .width(panelWidth),
-            )
-
+        BoxWithConstraints(Modifier.fillMaxSize().then(if (showBackground) Modifier.background(StatsBgBase) else Modifier)) {
+            val metrics = primaryMetrics(maxWidth)
+            if (showBackground) HomeBackground(liveGlassEnabled)
             Column(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .offset(y = contentTop)
-                    .width(panelWidth)
-                    .height((bottomNavTop - contentTop).coerceAtLeast(0.dp))
-                    .verticalScroll(rememberScrollState())
-                    .padding(bottom = metrics.dp(24f)),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally,
+                Modifier.align(Alignment.TopCenter).width(if (isTelevision) maxWidth else metrics.contentWidth).fillMaxHeight().statusBarsPadding()
+                    .verticalScroll(rememberScrollState()).navigationBarsPadding()
+                    .padding(top = 8.dp, bottom = metrics.bottomNavigationSpace + 16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                StatsPeriodSelector(
-                    selectedPeriod = selectedPeriod,
-                    language = language,
-                    liveGlassEnabled = liveGlassEnabled,
-                    onPeriodChanged = { selectedPeriod = it },
-                )
-                Spacer(modifier = Modifier.height(metrics.dp(18f)))
-                StatsDateCard(
-                    state = state,
-                    period = selectedPeriod,
-                    modifier = Modifier.width(panelWidth),
-                )
+                NokiHeader(tr(language, "Статистика", "Statistics"))
+                StatsDateCard(state, selectedPeriod) {
+                    StatsPeriodSelector(selectedPeriod, language, liveGlassEnabled) { selectedPeriod = it }
+                }
             }
         }
     }
@@ -171,7 +106,7 @@ private fun StatsPeriodSelector(
     liveGlassEnabled: Boolean,
     onPeriodChanged: (StatsPeriod) -> Unit,
 ) {
-    val metrics = nokiAdaptiveMetrics(LocalConfiguration.current.screenWidthDp.dp)
+    val metrics = nokiAdaptiveMetrics(if (isTelevision) 412.dp else LocalConfiguration.current.screenWidthDp.dp)
     val periods = listOf(
         StatsPeriod.TODAY,
         StatsPeriod.WEEK,
@@ -190,12 +125,12 @@ private fun StatsPeriodSelector(
         ),
         selectedIndex = periods.indexOf(selectedPeriod).coerceAtLeast(0),
         onSelectedIndexChanged = { index -> onPeriodChanged(periods[index.coerceIn(periods.indices)]) },
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(metrics.dp(60f)),
+        modifier = Modifier.fillMaxWidth(),
+        containerHeight = metrics.dp(48f).coerceIn(48.dp, 60.dp),
         activeBlur = 0.dp,
-        lensRefractionHeight = metrics.dp(24f),
-        lensRefractionAmount = metrics.dp(24f),
+        lensRefractionHeight = metrics.dp(8f),
+        lensRefractionAmount = metrics.dp(6f),
+        chromaticAberration = false,
         depthEffectEnabled = true,
         maxPressedScaleX = 1.1f,
         liveGlassEnabled = liveGlassEnabled,
@@ -206,219 +141,137 @@ private fun StatsPeriodSelector(
 private fun StatsDateCard(
     state: AppUiState,
     period: StatsPeriod,
-    modifier: Modifier = Modifier,
+    selector: @Composable () -> Unit,
 ) {
-    val metrics = nokiAdaptiveMetrics(LocalConfiguration.current.screenWidthDp.dp)
     val language = state.personalizationSettings.language
     val today = LocalDate.now()
-    val aggregate = remember(state.dailyStats, period, today) {
-        aggregateDailyStats(state.dailyStats, period, today)
-    }
-    val weeklyBars = remember(state.dailyStats, today, language) {
-        buildWeeklyTrafficBars(state.dailyStats, today, language)
+    val aggregate = remember(state.dailyStats, period, today, language) {
+        aggregateDailyStats(state.dailyStats, period, today, language)
     }
     val trafficLabel = formatStatsBytes(aggregate.totalBytes, language)
     val avgPing = aggregate.averagePingLabel()
     val sessionsLabel = aggregate.sessions.toString()
     val onlineLabel = formatStatsDuration(aggregate.onlineSeconds, language)
 
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(metrics.dp(20f)))
-            .background(StatsBgLighter, RoundedCornerShape(metrics.dp(20f)))
-            .padding(vertical = metrics.dp(20f)),
-        verticalArrangement = Arrangement.spacedBy(metrics.dp(20f)),
-    ) {
-        Column(
-            modifier = Modifier
-                .width(metrics.dp(275f))
-                .align(Alignment.CenterHorizontally),
-            verticalArrangement = Arrangement.spacedBy(metrics.dp(5f)),
-        ) {
-            StatsText(
-                text = statsPeriodLabel(period, language),
-                fontSize = 12f,
-                lineHeight = 14.4f,
-                color = StatsTextSecondary,
-                modifier = Modifier.width(metrics.dp(180f)),
-            )
-            StatsText(
-                text = trafficLabel,
-                fontSize = 28f,
-                lineHeight = 33.6f,
-                color = StatsTextPrimary,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.width(metrics.dp(180f)),
-            )
-        }
-
-        Column(
-            modifier = Modifier
-                .width(metrics.dp(275f))
-                .align(Alignment.CenterHorizontally),
-            verticalArrangement = Arrangement.spacedBy(metrics.dp(15f)),
-        ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(metrics.dp(15f))) {
-                StatsMetricCard(
-                    title = tr(language, "Трафик", "Traffic"),
-                    value = trafficLabel,
-                    modifier = Modifier.weight(1f),
-                )
-                StatsMetricCard(
-                    title = tr(language, "Сессии", "Sessions"),
-                    value = sessionsLabel,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(metrics.dp(15f))) {
-                StatsMetricCard(
-                    title = tr(language, "Средний пинг", "Average ping"),
-                    value = avgPing,
-                    modifier = Modifier.weight(1f),
-                )
-                StatsMetricCard(
-                    title = tr(language, "Онлайн", "Online"),
-                    value = onlineLabel,
-                    modifier = Modifier.weight(1f),
-                )
+    @Composable fun Summary() {
+        NokiPanel() {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                Text(tr(language, "Сводка использования", "Usage summary"), color = StatsTextSecondary, fontSize = 15.sp)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(trafficLabel, Modifier.weight(1f), color = StatsTextPrimary, fontSize = 30.sp,
+                        fontWeight = FontWeight.Medium)
+                    Text(statsPeriodLabel(period, language), color = StatsTextSecondary, fontSize = 13.sp)
+                }
+                HorizontalDivider(color = NokiStroke)
+                StatsUsageChart(period, aggregate.bars, language, today)
             }
         }
-
-        StatsUsageChart(
-            bars = weeklyBars,
-            language = language,
-        )
+    }
+    @Composable fun Readings() {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            StatsMetricCard(tr(language, "Трафик", "Traffic"), trafficLabel, Modifier.weight(1f))
+            StatsMetricCard(tr(language, "Сессии", "Sessions"), sessionsLabel, Modifier.weight(1f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            StatsMetricCard(tr(language, "Средний пинг", "Average ping"), avgPing, Modifier.weight(1f))
+            StatsMetricCard(tr(language, "Онлайн", "Online"), onlineLabel, Modifier.weight(1f))
+        }
+    }
+    if (isTelevision) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+            Column(Modifier.width(304.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                selector()
+                Readings()
+            }
+            Column(Modifier.weight(1f)) { Summary() }
+        }
+    } else {
+        selector()
+        Summary()
+        Readings()
     }
 }
 
 @Composable
-private fun StatsMetricCard(
-    title: String,
-    value: String,
-    modifier: Modifier = Modifier,
-) {
-    val metrics = nokiAdaptiveMetrics(LocalConfiguration.current.screenWidthDp.dp)
-    Column(
-        modifier = modifier
-            .height(metrics.dp(84f))
-            .clip(RoundedCornerShape(metrics.dp(16f)))
-            .background(StatsBgSoft, RoundedCornerShape(metrics.dp(16f)))
-            .border(BorderStroke(1.dp, StatsStroke.copy(alpha = 0.25f)), RoundedCornerShape(metrics.dp(16f)))
-            .padding(horizontal = metrics.dp(16f)),
-        verticalArrangement = Arrangement.Center,
-    ) {
-        StatsText(
-            text = title,
-            fontSize = 11f,
-            lineHeight = 13.2f,
-            color = StatsTextSecondary,
-            maxLines = 1,
-        )
-        StatsText(
-            text = value,
-            fontSize = 22f,
-            lineHeight = 26.4f,
-            color = StatsTextPrimary,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-        )
+private fun StatsMetricCard(title: String, value: String, modifier: Modifier) {
+    NokiPanel(modifier) {
+        Column(Modifier.fillMaxWidth().heightIn(min = if (isTelevision) 114.dp else 89.dp).padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically)) {
+            Text(title, color = StatsTextSecondary, fontSize = 13.sp)
+            Text(value, color = StatsTextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Medium)
+        }
     }
 }
 
 @Composable
 private fun StatsUsageChart(
+    period: StatsPeriod,
     bars: List<StatsChartBar>,
     language: AppLanguage,
+    today: LocalDate,
 ) {
     val metrics = nokiAdaptiveMetrics(LocalConfiguration.current.screenWidthDp.dp)
-    val maxValue = bars.maxOfOrNull { it.bytes }?.coerceAtLeast(1L) ?: 1L
-    var selectedBar by remember(bars) { mutableStateOf<StatsChartBar?>(null) }
-    val popupOffset = with(LocalDensity.current) { metrics.dp(58f).roundToPx() }
+    val maxValue = bars.maxOf { it.bytes }.coerceAtLeast(1L)
+    var selectedBar by remember(period, bars) { mutableStateOf<StatsChartBar?>(null) }
+    val dense = period == StatsPeriod.MONTH || period == StatsPeriod.YEAR
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(statsChartTitle(period, language), Modifier.weight(1f), color = StatsTextPrimary, fontSize = 14.sp)
+        if (dense) selectedBar?.let {
+            val label = if (period == StatsPeriod.MONTH) {
+                val locale = if (language == AppLanguage.RU) Locale.forLanguageTag("ru") else Locale.ENGLISH
+                val month = today.month.getDisplayName(java.time.format.TextStyle.SHORT, locale)
+                tr(language, "${it.label} $month", "$month ${it.label}")
+            } else it.label
+            Text("$label · ${formatStatsBytes(it.bytes, language)}", color = StatsAccent, fontSize = 12.sp)
+        }
+    }
 
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(metrics.dp(10f)),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Row(
-            modifier = Modifier
-                .width(metrics.dp(288f))
-                .height(metrics.dp(67f)),
-            horizontalArrangement = Arrangement.spacedBy(metrics.dp(20f), Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.Bottom,
-        ) {
-            bars.forEach { bar ->
-                val normalized = (bar.bytes.toFloat() / maxValue.toFloat()).coerceIn(0f, 1f)
-                val barHeight = metrics.dp(18f) + metrics.dp(49f) * normalized
-                Box(
-                    modifier = Modifier
-                        .width(metrics.dp(24f))
-                        .height(barHeight)
-                        .semantics { contentDescription = "${bar.label}: ${formatStatsBytes(bar.bytes, language)}" }
-                        .clickable { selectedBar = bar }
+    BoxWithConstraints(Modifier.fillMaxWidth().height(if (isTelevision) 148.dp else metrics.dp(165f).coerceIn(135.dp, 191.dp))) {
+        val compactYear = period == StatsPeriod.YEAR && maxWidth < metrics.dp(316f)
+        val plotHeight = maxHeight - metrics.dp(15f) - 8.dp - if (dense) 4.dp else 20.dp
+        Row(Modifier.fillMaxSize()) {
+            bars.forEachIndexed { index, bar ->
+                val value = formatStatsBytes(bar.bytes, language)
+                val chosen = selectedBar == bar
+                val active = chosen || (selectedBar == null && bar.current)
+                val normalized = (bar.bytes.toFloat() / maxValue).coerceIn(0f, 1f)
+                Column(
+                    Modifier.weight(1f).fillMaxHeight()
+                        .semantics {
+                            contentDescription = "${bar.label}: $value"
+                            selected = chosen
+                        }
+                        .nokiFocus().clickable(interactionSource = null, indication = null) {
+                            selectedBar = if (chosen) null else bar
+                        },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Box(Modifier.fillMaxSize()
-                        .clip(RoundedCornerShape(metrics.dp(8f)))
-                        .background(
-                            if (bar.isToday) {
-                                Brush.horizontalGradient(
-                                    listOf(StatsAccent, StatsTextPrimary.copy(alpha = 0.25f)),
-                                )
-                            } else {
-                                Brush.horizontalGradient(
-                                    listOf(Color(0xE6264250), Color(0x595B7180)),
-                                )
-                            },
-                        ))
-                    if (selectedBar == bar) {
-                        Popup(
-                            alignment = Alignment.TopCenter,
-                            offset = IntOffset(0, -popupOffset),
-                            onDismissRequest = { selectedBar = null },
-                            properties = PopupProperties(focusable = true),
-                        ) {
-                            Box(
-                                Modifier.nokiSettingsPanelGlassSurface(
-                                    shape = RoundedCornerShape(metrics.dp(15f)),
-                                    backdrop = null,
-                                    liveGlassEnabled = false,
-                                    scale = metrics.contentScale,
-                                    elevationDp = 8f,
-                                    shadowAlpha = 0.25f,
-                                    surfaceColor = StatsBgLighter.copy(alpha = 0.80f),
-                                ).padding(horizontal = metrics.dp(16f), vertical = metrics.dp(12f)),
-                            ) {
-                                StatsText(
-                                    text = "${bar.label}\n${formatStatsBytes(bar.bytes, language)}",
-                                    fontSize = 12f,
-                                    lineHeight = 16f,
-                                    color = StatsTextPrimary,
-                                    textAlign = TextAlign.Center,
-                                )
+                    Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.BottomCenter) {
+                        val barHeight = (plotHeight * normalized).coerceAtLeast(5.dp)
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            if (!dense && (chosen || period == StatsPeriod.TODAY)) {
+                                Text(value, Modifier.wrapContentWidth(unbounded = true).padding(bottom = 4.dp),
+                                    color = if (active) StatsAccent else StatsTextPrimary,
+                                    fontSize = 11.sp, lineHeight = 14.sp, maxLines = 1)
                             }
+                            Box(Modifier.widthIn(max = 60.dp).fillMaxWidth(.56f).height(barHeight)
+                                .background(if (active) StatsAccent else StatsAccent.copy(alpha = .30f),
+                                    RoundedCornerShape(8.dp)))
                         }
                     }
+                    val axisLabel = when {
+                        period == StatsPeriod.MONTH && index != 0 && (index + 1) % 5 != 0 -> ""
+                        compactYear -> bar.label.take(1)
+                        else -> bar.label
+                    }
+                    StatsText(text = axisLabel,
+                        modifier = Modifier.wrapContentWidth(unbounded = true),
+                        fontSize = if (dense) 10f else 12f, lineHeight = 15f,
+                        color = if (chosen) StatsAccent else StatsTextSecondary, textAlign = TextAlign.Center,
+                        maxLines = 1)
                 }
-            }
-        }
-        Row(
-            modifier = Modifier
-                .width(metrics.dp(288f))
-                .height(metrics.dp(14f)),
-            horizontalArrangement = Arrangement.spacedBy(metrics.dp(20f), Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            bars.forEach { bar ->
-                StatsText(
-                    text = bar.label,
-                    fontSize = 10f,
-                    lineHeight = 12f,
-                    color = StatsTextSecondary,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .width(metrics.dp(24f)),
-                    maxLines = 1,
-                )
             }
         }
     }
@@ -450,16 +303,14 @@ private fun StatsText(
     )
 }
 
-private data class StatsAggregate(
-    val rxBytes: Long = 0L,
-    val txBytes: Long = 0L,
-    val onlineSeconds: Long = 0L,
-    val sessions: Int = 0,
-    val pingSumMs: Long = 0L,
-    val pingSamples: Int = 0,
+internal data class StatsAggregate(
+    val bars: List<StatsChartBar>,
+    val onlineSeconds: Long,
+    val sessions: Int,
+    val pingSumMs: Long,
+    val pingSamples: Int,
 ) {
-    val totalBytes: Long
-        get() = (rxBytes + txBytes).coerceAtLeast(0L)
+    val totalBytes: Long = bars.sumOf { it.bytes }
 
     fun averagePingLabel(): String {
         if (pingSamples <= 0) return "--"
@@ -467,25 +318,31 @@ private data class StatsAggregate(
     }
 }
 
-private data class StatsChartBar(
+internal data class StatsChartBar(
     val label: String,
     val bytes: Long,
-    val isToday: Boolean,
+    val current: Boolean,
 )
 
-private fun statsPeriodLabel(period: StatsPeriod, language: AppLanguage): String {
-    return when (period) {
-        StatsPeriod.TODAY -> tr(language, "За сегодня", "Today")
-        StatsPeriod.WEEK -> tr(language, "За неделю", "This week")
-        StatsPeriod.MONTH -> tr(language, "За месяц", "This month")
-        StatsPeriod.YEAR -> tr(language, "За год", "This year")
-    }
+private fun statsPeriodLabel(period: StatsPeriod, language: AppLanguage): String = when (period) {
+    StatsPeriod.TODAY -> tr(language, "За сегодня", "Today")
+    StatsPeriod.WEEK -> tr(language, "За неделю", "This week")
+    StatsPeriod.MONTH -> tr(language, "За месяц", "This month")
+    StatsPeriod.YEAR -> tr(language, "За год", "This year")
 }
 
-private fun aggregateDailyStats(
+private fun statsChartTitle(period: StatsPeriod, language: AppLanguage): String = when (period) {
+    StatsPeriod.TODAY -> tr(language, "Трафик за сегодня", "Traffic today")
+    StatsPeriod.WEEK -> tr(language, "Трафик за неделю", "Weekly traffic")
+    StatsPeriod.MONTH -> tr(language, "Трафик за месяц", "Monthly traffic")
+    StatsPeriod.YEAR -> tr(language, "Трафик за год", "Yearly traffic")
+}
+
+internal fun aggregateDailyStats(
     stats: List<DailyStats>,
     period: StatsPeriod,
     today: LocalDate,
+    language: AppLanguage,
 ): StatsAggregate {
     val start = when (period) {
         StatsPeriod.TODAY -> today
@@ -493,38 +350,43 @@ private fun aggregateDailyStats(
         StatsPeriod.MONTH -> today.withDayOfMonth(1)
         StatsPeriod.YEAR -> today.withDayOfYear(1)
     }
-    return stats
-        .asSequence()
-        .mapNotNull { day -> parseDailyStatsDate(day)?.let { it to day } }
-        .filter { (date, _) -> !date.isBefore(start) && !date.isAfter(today) }
-        .fold(StatsAggregate()) { acc, (_, day) ->
-            acc.copy(
-                rxBytes = acc.rxBytes + day.rxBytes,
-                txBytes = acc.txBytes + day.txBytes,
-                onlineSeconds = acc.onlineSeconds + day.onlineSeconds,
-                sessions = acc.sessions + day.sessions,
-                pingSumMs = acc.pingSumMs + day.pingSumMs,
-                pingSamples = acc.pingSamples + day.pingSamples,
-            )
-        }
-}
-
-private fun buildWeeklyTrafficBars(
-    stats: List<DailyStats>,
-    today: LocalDate,
-    language: AppLanguage,
-): List<StatsChartBar> {
-    val statsByDate = stats.associateBy { it.date }
-    val monday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
-    return (0L..6L).map { offset ->
-        val date = monday.plusDays(offset)
-        val dayStats = statsByDate[date.toString()]
-        StatsChartBar(
-            label = weekdayLabel(date.dayOfWeek, language),
-            bytes = ((dayStats?.rxBytes ?: 0L) + (dayStats?.txBytes ?: 0L)).coerceAtLeast(0L),
-            isToday = date == today,
-        )
+    val labels = when (period) {
+        StatsPeriod.TODAY -> listOf(tr(language, "Загрузка", "Download"), tr(language, "Отдача", "Upload"))
+        StatsPeriod.WEEK -> DayOfWeek.values().map { weekdayLabel(it, language) }
+        StatsPeriod.MONTH -> (1..today.lengthOfMonth()).map { it.toString() }
+        StatsPeriod.YEAR -> if (language == AppLanguage.RU)
+            listOf("Янв", "Фев", "Мар", "Апр", "Май", "Июн", "Июл", "Авг", "Сен", "Окт", "Ноя", "Дек")
+        else listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
     }
+    fun index(date: LocalDate): Int = when (period) {
+        StatsPeriod.TODAY -> 0
+        StatsPeriod.WEEK -> date.dayOfWeek.value - 1
+        StatsPeriod.MONTH -> date.dayOfMonth - 1
+        StatsPeriod.YEAR -> date.monthValue - 1
+    }
+    val bytes = LongArray(labels.size)
+    var online = 0L
+    var sessions = 0
+    var pingSum = 0L
+    var samples = 0
+    for (day in stats) {
+        val date = parseDailyStatsDate(day) ?: continue
+        if (date < start || date > today) continue
+        // The repository stores daily totals, so today's only real breakdown is by direction.
+        if (period == StatsPeriod.TODAY) {
+            bytes[0] += day.rxBytes.coerceAtLeast(0L)
+            bytes[1] += day.txBytes.coerceAtLeast(0L)
+        } else {
+            bytes[index(date)] += day.totalBytes
+        }
+        online += day.onlineSeconds
+        sessions += day.sessions
+        pingSum += day.pingSumMs
+        samples += day.pingSamples
+    }
+    val current = index(today)
+    val bars = labels.mapIndexed { i, label -> StatsChartBar(label, bytes[i], i == current) }
+    return StatsAggregate(bars, online, sessions, pingSum, samples)
 }
 
 private fun weekdayLabel(dayOfWeek: DayOfWeek, language: AppLanguage): String {

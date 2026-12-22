@@ -96,8 +96,10 @@ class TemporaryVpnSessionCoordinator(
         }
     }
 
-    suspend fun stageStoredLeaseForRevoke(): TemporaryVpnPendingRevoke? = revokeMutex.withLock {
-        stageStoredLeaseForRevokeLocked()
+    suspend fun stageStoredLeaseForRevoke(
+        shouldStage: () -> Boolean = { true },
+    ): TemporaryVpnPendingRevoke? = revokeMutex.withLock {
+        if (shouldStage()) stageStoredLeaseForRevokeLocked() else null
     }
 
     suspend fun revokeStoredLease(): Boolean = revokeMutex.withLock {

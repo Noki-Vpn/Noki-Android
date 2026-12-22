@@ -1,10 +1,15 @@
 package com.noki.vpn.ui
 
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.sp
+import com.noki.vpn.R
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -12,41 +17,23 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.noki.vpn.data.AppLanguage
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import com.noki.vpn.data.DeviceSession
 import com.styropyr0.prismal.sources.PrismalGlassLayer
-import com.styropyr0.prismal.drawPrismalGlass
-import com.styropyr0.prismal.effects.prismalBlur
-import com.styropyr0.prismal.effects.colorControls
-import com.styropyr0.prismal.effects.prismalLens
-import com.styropyr0.prismal.specular.PrismalSpecular
 
 @Composable
 internal fun OtherDevicesSection(
@@ -68,8 +55,8 @@ internal fun OtherDevicesSection(
     ) {
         DevicesText(
             text = tr(language, "Noki устройства", "Noki devices"),
-            fontSize = 12f,
-            lineHeight = 14.4f,
+            fontSize = 14f,
+            lineHeight = 18f,
             color = DevicesTextSecondary,
             scale = scale,
             modifier = Modifier.fillMaxWidth(),
@@ -153,10 +140,9 @@ internal fun DeviceRow(
                         scale = scale,
                         elevationDp = 8f,
                         shadowAlpha = if (liveGlassEnabled) 0.05f else NokiUiKitPolicy.simpleSurfaceShadowAlpha,
-                        blurAndLensEnabled = false,
                         backdropShadowsEnabled = false,
                         dropShadowRadiusDp = 4f,
-                        surfaceColor = DevicesBgLighter.copy(alpha = 0.80f),
+                        surfaceColor = NokiGlassTint,
                         layerBlock = {
                             scaleX = rowScale
                             scaleY = rowScale
@@ -164,12 +150,12 @@ internal fun DeviceRow(
                     )
                 },
             )
-            .clickable(
+            .nokiFocus(shape).clickable(
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = onClick,
             )
-            .padding(start = devicesDp(20f, scale), end = devicesDp(30f, scale)),
+            .padding(horizontal = devicesDp(16f, scale)),
         contentAlignment = Alignment.CenterStart,
     ) {
         Row(
@@ -184,294 +170,72 @@ internal fun DeviceRow(
             DeviceInfo(
                 title = device.title,
                 subtitle = devicePlatformLabel(device.subtitle),
-                titleFontSize = 18f,
+                titleFontSize = 16f,
                 scale = scale,
                 modifier = Modifier.weight(1f),
             )
+            NokiChevron()
         }
     }
 }
 
 @Composable
-internal fun DeleteDeviceDialog(
+internal fun DeviceActionsSheet(
     device: DeviceSession?,
     language: AppLanguage,
-    scale: Float,
-    backdrop: PrismalGlassLayer?,
-    liveGlassEnabled: Boolean,
     onDismiss: () -> Unit,
     onFullAccessChanged: (String, Boolean) -> Unit,
     onMove: () -> Unit,
     onRename: () -> Unit,
     onConfirm: () -> Unit,
 ) {
-    val density = LocalDensity.current
-    val navigationBottomInset = with(density) {
-        WindowInsets.navigationBars.getBottom(this).toDp()
+    val title = device?.title ?: tr(language, "Устройство", "Device")
+    var confirmingRemoval by remember(device?.id) { mutableStateOf(false) }
+    if (confirmingRemoval && device != null && !device.isCurrent) {
+        ConfirmDeviceRemoval(title, language, onDismiss = { confirmingRemoval = false }, onConfirm = onConfirm)
+        return
     }
-    val bottomPadding = navigationBottomInset + devicesDp(90f, scale)
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onDismiss,
-            ),
-        contentAlignment = Alignment.BottomCenter,
-    ) {
-        val shape = RoundedCornerShape(devicesDp(24f, scale))
-        val hasFullAccess = device?.accessRole?.equals("owner", ignoreCase = true) == true
-        var fullAccessChecked by remember(device?.id, hasFullAccess) { mutableStateOf(hasFullAccess) }
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.28f)),
-        )
-        Box(
-            modifier = Modifier
-                .padding(start = 21.dp, end = 21.dp, bottom = bottomPadding)
-                .fillMaxWidth()
-                .widthIn(max = 370.dp)
-                .height(devicesDp(410f, scale))
-                .clip(shape)
-                .then(
-                    if (liveGlassEnabled && backdrop != null) {
-                        Modifier.drawPrismalGlass(
-                            backdrop = backdrop,
-                            shape = { shape },
-                            effects = {
-                                colorControls(
-                                    saturation = 1.5f,
-                                    contrast = 1f,
-                                    brightness = -0.1f,
-                                )
-                                prismalBlur(devicesDp(40f, scale).toPx())
-                                prismalLens(
-                                    devicesDp(8f, scale).toPx(),
-                                    devicesDp(10f, scale).toPx(),
-                                )
-                            },
-                            specular = {
-                                PrismalSpecular.Default.copy(alpha = 0.22f)
-                            },
-                            onDrawSurface = {
-                                drawRect(DevicesBgSoft.copy(alpha = 0.42f))
-                            },
-                        )
-                    } else {
-                        Modifier.background(
-                            glassSurfaceColor(DevicesBgSoft.copy(alpha = 0.42f), liveGlassEnabled),
-                            shape,
-                        )
-                    },
-                )
-                .then(
-                    if (liveGlassEnabled) {
-                        Modifier.background(DevicesBgSoft.copy(alpha = 0.42f), shape)
-                    } else {
-                        Modifier
-                    },
-                )
-                .border(BorderStroke(1.dp, DevicesStroke.copy(alpha = 0.28f)), shape)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
-                ),
-        ) {
-            DeviceIconTile(
-                platformHint = device?.subtitle.orEmpty(),
-                scale = scale,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .offset(y = devicesDp(25f, scale)),
-                size = 55f,
-            )
-            Column(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .offset(y = devicesDp(90f, scale))
-                    .width(devicesDp(220f, scale)),
-                verticalArrangement = Arrangement.spacedBy(devicesDp(1f, scale)),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                DevicesText(
-                    text = device?.title ?: tr(language, "Устройство", "Device"),
-                    fontSize = 18f,
-                    lineHeight = 20f,
-                    color = DevicesTextPrimary,
-                    scale = scale,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.fillMaxWidth(),
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                )
-                DevicesText(
-                    text = devicePlatformLabel(device?.subtitle) ?: tr(language, "Android", "Android"),
-                    fontSize = 12f,
-                    lineHeight = 14f,
-                    color = DevicesTextSecondary,
-                    scale = scale,
-                    modifier = Modifier.fillMaxWidth(),
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                )
+    val shared = device?.trafficPool == "shared"
+    val fullAccess = device?.accessRole.equals("owner", ignoreCase = true)
+    NokiSheet(title, language, onDismiss) {
+        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            DeviceIconTile(device?.subtitle.orEmpty(), scale = 1f, size = 44f)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                devicePlatformLabel(device?.subtitle)?.let { Text(it, color = NokiTextPrimary, fontSize = 16.sp) }
+                Text(if (shared) tr(language, "Дополнительное устройство", "Additional device")
+                    else tr(language, "Основное устройство", "Primary device"),
+                    color = NokiTextSecondary, fontSize = 13.sp)
             }
-            DeleteDeviceButton(
-                language = language,
-                scale = scale,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .offset(y = devicesDp(335f, scale)),
-                onClick = onConfirm,
-            )
-            DevicesDialogButton(
-                text = tr(language, "Переименовать", "Rename"),
-                scale = scale,
-                isPrimary = false,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .offset(y = devicesDp(207f, scale))
-                    .width(devicesDp(300f, scale))
-                    .height(devicesDp(50f, scale)),
-                onClick = onRename,
-            )
-            DevicesDialogButton(
-                text = tr(language, if (device?.trafficPool == "shared") "В основные устройства" else "В доп. устройства", if (device?.trafficPool == "shared") "Move to primary devices" else "Move to additional devices"),
-                scale = scale,
-                isPrimary = false,
-                enabled = device != null,
-                modifier = Modifier.align(Alignment.TopCenter).offset(y = devicesDp(267f, scale)).width(devicesDp(300f, scale)).height(devicesDp(50f, scale)),
-                onClick = onMove,
-                leadingIcon = Icons.AutoMirrored.Rounded.ArrowForward,
-            )
-            FullAccessOptionRow(
-                checked = fullAccessChecked,
-                enabled = device != null,
-                language = language,
-                scale = scale,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .offset(y = devicesDp(145f, scale)),
-                onClick = {
-                    val targetDeviceId = device?.id
-                    if (targetDeviceId != null) {
-                        val nextValue = !fullAccessChecked
-                        fullAccessChecked = nextValue
-                        onFullAccessChanged(targetDeviceId, nextValue)
+        }
+        if (device != null && !device.isCurrent) {
+            NokiChoiceRow(tr(language, "Дать полный доступ", "Grant full access"), fullAccess,
+                onClick = { onFullAccessChanged(device.id, !fullAccess) },
+                modifier = Modifier.heightIn(min = 60.dp), multiple = true, inset = 0.dp)
+        }
+        NokiPanel {
+            NokiRow(tr(language, "Переименовать", "Rename"), onRename, enabled = device != null,
+                modifier = Modifier.heightIn(min = 64.dp), leading = {
+                    Box(Modifier.size(38.dp).background(NokiGlassTint, RoundedCornerShape(13.dp)),
+                        contentAlignment = Alignment.Center) {
+                        Icon(painterResource(R.drawable.personalization_avatar_edit_icon), null,
+                            Modifier.size(21.dp), tint = NokiTextPrimary)
                     }
-                },
-            )
+                })
+            NokiRule()
+            NokiRow(if (shared) tr(language, "В основные устройства", "Move to primary devices")
+                else tr(language, "В доп. устройства", "Move to additional devices"), onMove, enabled = device != null,
+                modifier = Modifier.heightIn(min = 64.dp), leading = { DeviceIconTile(device?.subtitle.orEmpty(), 1f) })
+        }
+        if (device != null && !device.isCurrent) {
+            val backdrop = LocalNokiBackdrop.current
+            DeviceActionCardSurface(true, 1f, backdrop, backdrop != null,
+                tint = NokiError.copy(alpha = .14f), onClick = { confirmingRemoval = true }) {
+                Text(tr(language, "Удалить устройство", "Delete device"), color = NokiError, fontSize = 16.sp)
+            }
         }
     }
 }
-
-@Composable
-internal fun FullAccessOptionRow(
-    checked: Boolean,
-    enabled: Boolean,
-    language: AppLanguage,
-    scale: Float,
-    modifier: Modifier,
-    onClick: () -> Unit,
-) {
-    val shape = RoundedCornerShape(devicesDp(18f, scale))
-    Row(
-        modifier = modifier
-            .width(devicesDp(300f, scale))
-            .height(devicesDp(44f, scale))
-            .clip(shape)
-            .background(DevicesBgSoft.copy(alpha = 0.36f), shape)
-            .border(BorderStroke(1.dp, DevicesStroke.copy(alpha = 0.52f)), shape)
-            .clickable(
-                enabled = enabled,
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onClick,
-            )
-            .padding(horizontal = devicesDp(15f, scale)),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(devicesDp(12f, scale)),
-    ) {
-        AccessCheckbox(
-            selected = checked,
-            scale = scale,
-        )
-        DevicesText(
-            text = tr(language, "Дать полный доступ", "Grant full access"),
-            fontSize = 14f,
-            lineHeight = 16.8f,
-            color = if (enabled || checked) DevicesTextPrimary else DevicesTextMuted,
-            scale = scale,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.weight(1f),
-            maxLines = 1,
-        )
-    }
-}
-
-@Composable
-internal fun AccessCheckbox(
-    selected: Boolean,
-    scale: Float,
-) {
-    val shape = RoundedCornerShape(percent = 50)
-    Box(
-        modifier = Modifier
-            .size(devicesDp(22f, scale))
-            .clip(shape)
-            .background(DevicesBgLighter, shape)
-            .border(BorderStroke(1.dp, DevicesStroke), shape),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (selected) {
-            Box(
-                modifier = Modifier
-                    .size(devicesDp(12f, scale))
-                    .clip(shape)
-                    .background(DevicesAccentPrimary, shape),
-            )
-        }
-    }
-}
-
-@Composable
-internal fun DeleteDeviceButton(
-    language: AppLanguage,
-    scale: Float,
-    modifier: Modifier,
-    onClick: () -> Unit,
-) {
-    val shape = RoundedCornerShape(devicesDp(18f, scale))
-    val buttonColor = DevicesError
-    val interactionSource = remember { MutableInteractionSource() }
-    Box(
-        modifier = modifier
-            .width(devicesDp(300f, scale))
-            .height(devicesDp(50f, scale))
-            .clip(shape)
-            .background(buttonColor, shape)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        DevicesText(
-            text = tr(language, "Удалить устройство", "Delete device"),
-            fontSize = 18f,
-            lineHeight = 19.2f,
-            color = Color.White,
-            scale = scale,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier,
-            textAlign = TextAlign.Center,
-        )
-    }
-}
-
 @Composable
 internal fun EmptyDevicesCard(
     language: AppLanguage,
@@ -491,10 +255,9 @@ internal fun EmptyDevicesCard(
                 scale = scale,
                 elevationDp = 8f,
                 shadowAlpha = if (liveGlassEnabled) 0.05f else NokiUiKitPolicy.simpleSurfaceShadowAlpha,
-                        blurAndLensEnabled = false,
                         backdropShadowsEnabled = false,
                         dropShadowRadiusDp = 4f,
-                surfaceColor = DevicesBgLighter.copy(alpha = 0.80f),
+                surfaceColor = NokiGlassTint,
             )
             .padding(horizontal = devicesDp(20f, scale)),
         contentAlignment = Alignment.CenterStart,

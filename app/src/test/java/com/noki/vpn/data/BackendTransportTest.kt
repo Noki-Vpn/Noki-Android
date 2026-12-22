@@ -1,6 +1,8 @@
 package com.noki.vpn.data
 
 import com.noki.vpn.BuildConfig
+import com.noki.vpn.DevicePairingLink
+import com.noki.vpn.InviteCodeFormatter
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -114,6 +116,140 @@ class BackendTransportTest {
             }
             assertEquals("current", requests.first().header("X-Device-Id"))
             assertEquals("proof", requests.first().header("X-Device-Key"))
+        }
+    }
+
+    @Test
+    fun `pairing links contain only a public id and do not accept invitation codes`() {
+        val id = "eaf171ea-5680-4fec-9578-726543abcdef"
+        val link = DevicePairingLink.payload(id)
+        assertEquals("https://noki.ykino.tech/pair#$id", link)
+        assertEquals(id, DevicePairingLink.parse(link))
+        assertEquals(id, DevicePairingLink.parse("noki://pair/$id"))
+        listOf(id, "ABCDE-12345", "noki://invite/ABCDE-12345", "https://noki.ykino.tech.example/pair#$id",
+            "http://noki.ykino.tech/pair#$id", "https://noki.ykino.tech/pair?id=$id", "noki://pair/invalid",
+            "$link?secret=value", "$link#anything", "$link/", "$link\n").forEach {
+            assertEquals(null, DevicePairingLink.parse(it))
+        }
+        assertEquals("ABCDE-12345", InviteCodeFormatter.format("abcde 12345"))
+        assertThrows(IllegalArgumentException::class.java) { DevicePairingLink.payload("$id?anything") }
+    }
+
+    @Test
+    fun `foreground campaigns acknowledge a delivery and reopen the saved answer without a new claim`() = runBlocking {
+        val id = "40d6e2ae-99f5-4db4-bbf8-9bfba6a87c76"
+        val claim = "d7045c95-bbac-449c-b090-903aa38d8bd8"
+        val poll = JSONObject("""{"kind":"poll","title":"Test","message":"","options":["No","Yes"],
+            "active":true,"bonus_days":0,"rewarded":false}""").put("id", id)
+        val api = BackendApiClient(OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val body = request.body?.let { b -> JSONObject(Buffer().also { b.writeTo(it) }.readUtf8()) }
+            assertEquals("Bearer owner", request.header("Authorization"))
+            val response = when (request.url.encodedPath) {
+                "/v1/app/campaigns/next" -> {
+                    assertEquals("phone", request.header("X-Device-Id"))
+                    assertEquals("proof", request.header("X-Device-Key"))
+                    JSONObject(poll.toString()).put("claim_id", claim).toString()
+                }
+                "/v1/app/campaigns/$id/shown" -> {
+                    assertEquals(claim, body!!.getString("claim_id"))
+                    """{"shown":true}"""
+                }
+                "/v1/app/campaigns/$id/vote" -> {
+                    assertEquals(1, body!!.getInt("answer"))
+                    """{"answer":1}"""
+                }
+                "/v1/app/campaigns/$id" -> {
+                    assertEquals("GET", request.method)
+                    poll.put("answer", 1).toString()
+                }
+                else -> error("Unexpected endpoint")
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(response.toResponseBody("application/json".toMediaType())).build()
+        }.build(), "https://api.example")
+        val item = requireNotNull(api.nextCampaign("owner", "phone", "proof"))
+        assertEquals("campaign:$id", item.historyId)
+        assertEquals(listOf("No", "Yes"), item.options)
+        api.confirmCampaign("owner", item.id, requireNotNull(item.claimId))
+        assertEquals(1, api.voteCampaign("owner", item.id, 1))
+        val reopened = api.openCampaign("owner", id)
+        assertEquals(null, reopened.claimId)
+        assertEquals(1, reopened.answer)
+    }
+
+    @Test
+    fun `pairing uses owner proof only for review and approval and a private secret only for polling`() = runBlocking {
+        val id = "cfea6c9e-6ccf-4121-be98-acf0ea535f96"
+        val session = """{"access_token":"guest","device":{"id":"tv","device_key":"new-key",
+            "device_name":"TV","platform":"android","access_role":"invited","is_active":true}}"""
+        val sent = mutableListOf<Request>()
+        var status = """{"status":"pending"}"""
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            sent += request
+            val response = when (request.url.encodedPath) {
+                "/v1/devices/pairing/start" -> """{"pairing_id":"$id","secret":"local-only","expires_at":"2030-01-02T03:04:05Z"}"""
+                "/v1/devices/pairing/preview", "/v1/devices/pairing/approve" ->
+                    """{"device_name":" TV\u202e ","platform":"android","supports_full_access":true,"expires_at":"2030-01-02T03:04:05Z"}"""
+                "/v1/devices/pairing/poll" -> status
+                "/v1/devices/invites/accept" -> session
+                else -> error("Unexpected endpoint")
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(response.toResponseBody("application/json".toMediaType())).build()
+        }.build()
+        val api = BackendApiClient(client, "https://api.example")
+        val pairing = api.startDevicePairing("local-key", null, "TV", "public-key", emptyList())
+        assertEquals(id, pairing.id)
+        assertFalse(DevicePairingLink.payload(pairing.id).contains(pairing.secret))
+        assertEquals(null, api.pollDevicePairing(pairing))
+        val preview = api.previewDevicePairing(id, "owner", "phone", "proof")
+        assertEquals("TV", preview.deviceName)
+        assertTrue(preview.supportsFullAccess)
+        assertFalse(sent.any { it.url.encodedPath.endsWith("/approve") })
+        api.approveDevicePairing(id, "owner", "phone", "proof", grantFullAccess = preview.supportsFullAccess)
+        status = """{"status":"approved","session":$session}"""
+        assertEquals("guest", api.pollDevicePairing(pairing)?.tokens?.accessToken)
+        status = status.replace("invited", "owner")
+        assertEquals("owner", api.pollDevicePairing(pairing)?.device?.accessRole)
+        status = status.replace("owner", "unknown")
+        assertTrue(runCatching { api.pollDevicePairing(pairing) }.exceptionOrNull() is IllegalArgumentException)
+        status = """{"status":"expired"}"""
+        val expired = runCatching { api.pollDevicePairing(pairing) }.exceptionOrNull() as BackendException
+        assertEquals(410, expired.statusCode)
+        assertEquals("invited", api.acceptDeviceInvite("ABCDE-12345", "local-key", null, "TV",
+            "public-key", emptyList()).device.accessRole)
+        for (request in sent) {
+            val body = Buffer().also { request.body!!.writeTo(it) }.readUtf8().let(::JSONObject)
+            val endpoint = request.url.pathSegments.last()
+            assertEquals("POST", request.method)
+            assertFalse(body.has("traffic_pool"))
+            val owner = endpoint == "preview" || endpoint == "approve"
+            assertEquals(if (owner) "Bearer owner" else null, request.header("Authorization"))
+            assertEquals(if (owner) "phone" else null, request.header("X-Device-Id"))
+            assertEquals(if (owner) "proof" else null, request.header("X-Device-Key"))
+            assertEquals(endpoint == "poll", body.has("secret"))
+            assertEquals(endpoint == "accept", body.has("invite_code"))
+            assertEquals(endpoint == "start", body.optBoolean("supports_full_access"))
+            assertEquals(endpoint == "approve", body.optBoolean("grant_full_access"))
+            when (endpoint) {
+                "start", "accept" -> {
+                    assertEquals("local-key", body.getString("device_key"))
+                    assertEquals("android", body.getString("platform"))
+                    assertEquals("public-key", body.getString("public_key"))
+                    assertEquals("rsa-sha256", body.getString("key_algorithm"))
+                    if (endpoint == "accept") assertEquals("ABCDE-12345", body.getString("invite_code"))
+                }
+                "poll" -> {
+                    assertEquals(id, body.getString("pairing_id"))
+                    assertEquals("local-only", body.getString("secret"))
+                }
+                else -> {
+                    assertEquals(id, body.getString("pairing_id"))
+                    assertEquals(if (owner && endpoint == "approve") 2 else 1, body.length())
+                }
+            }
         }
     }
 

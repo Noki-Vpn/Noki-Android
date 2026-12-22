@@ -57,10 +57,8 @@ class PersonalizationGlassModeSelectorTest {
     }
 
     @Test
-    fun `simple mode uses the flat original graphite background`() {
-        assertFalse(shouldDrawHomeBackgroundEffects(liveGlassEnabled = false))
+    fun `home uses a solid backdrop in both appearance modes`() {
         assertEquals(Color(0xFF080B10), homeBackgroundColor(liveGlassEnabled = false))
-        assertTrue(shouldDrawHomeBackgroundEffects(liveGlassEnabled = true))
         assertEquals(HomeBgBase, homeBackgroundColor(liveGlassEnabled = true))
     }
 
@@ -73,6 +71,15 @@ class PersonalizationGlassModeSelectorTest {
             surface.copy(alpha = 1f),
             glassSurfaceColor(surface, liveGlassEnabled = false),
         )
+    }
+
+    @Test
+    fun neutralPanelsUseTheCountryColorOnlyWithoutGlass() {
+        for (tint in listOf(NokiGlassTint, NokiBgLighter.copy(alpha = .8f))) {
+            assertEquals(Color(0xFF262626), glassSurfaceColor(tint, liveGlassEnabled = false))
+            assertEquals(tint, glassSurfaceColor(tint, liveGlassEnabled = true))
+        }
+        assertEquals(NokiAccentPrimary, glassSurfaceColor(NokiAccentPrimary, liveGlassEnabled = false))
     }
 
     @Test

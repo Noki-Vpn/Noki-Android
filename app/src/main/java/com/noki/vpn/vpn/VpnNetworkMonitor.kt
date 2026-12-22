@@ -36,16 +36,22 @@ internal class VpnNetworkMonitor private constructor(
     private val lifecycleLock = ReentrantLock()
     private val callbacksIdle = lifecycleLock.newCondition()
     private val debounceOwner = Any()
+    private val registrationRetryOwner = Any()
     private val validationRecheckOwner = Any()
     private val callbackDepthByThread = IdentityHashMap<Thread, Int>()
     private var registration: AutoCloseable? = null
     private var listener: ((UnderlyingNetworkObservation<UnderlyingNetworkSnapshot>) -> Unit)? = null
+    private var lossListener: ((Network) -> Unit)? = null
     private var validationRecheckAttempt = 0
+    private var blockedRecheckAttempt = 0
+    private var blockedRecheckOwner: Any? = null
+    private var snapshotPending = false
     private var nextEpoch = 0L
     private var startedEpoch = 0L
     private var activeCallbacks = 0
 
-    val isStarted: Boolean get() = lifecycleLock.withLock { startedEpoch != 0L }
+    val registrationEpoch: Long? get() = lifecycleLock.withLock { startedEpoch.takeIf { it != 0L } }
+    val isStarted: Boolean get() = registrationEpoch != null
 
     fun start(
         onNetworkLost: (Network) -> Unit = {},
@@ -53,16 +59,37 @@ internal class VpnNetworkMonitor private constructor(
     ) {
         stop()
         val epoch = lifecycleLock.withLock {
-            nextEpoch = if (nextEpoch == Long.MAX_VALUE) 1L else nextEpoch + 1L
-            startedEpoch = nextEpoch
             listener = onObservation
+            lossListener = onNetworkLost
             validationRecheckAttempt = 0
-            startedEpoch
+            advanceEpoch()
         }
+        registerCallback(epoch, attempt = 0)
+    }
+
+    private fun advanceEpoch(): Long {
+        nextEpoch = if (nextEpoch == Long.MAX_VALUE) 1L else nextEpoch + 1L
+        startedEpoch = nextEpoch
+        return startedEpoch
+    }
+
+    private fun registerCallback(epoch: Long, attempt: Int) {
+        val onNetworkLost = lifecycleLock.withLock { lossListener?.takeIf { isCurrent(epoch) } } ?: return
         val newRegistration = register { event -> scheduleSnapshot(epoch, event, onNetworkLost) }
         val staleRegistration = lifecycleLock.withLock {
             if (isCurrent(epoch)) {
                 registration = newRegistration
+                if (newRegistration == null) {
+                    scheduler.schedule(registrationRetryOwner, validationRecheckDelayMillis(attempt)) {
+                        if (!beginCallback(epoch)) return@schedule
+                        try {
+                            registerCallback(epoch, attempt + 1)
+                            emitCurrentObservation(epoch)
+                        } finally {
+                            endCallback()
+                        }
+                    }
+                }
                 null
             } else {
                 newRegistration
@@ -77,9 +104,13 @@ internal class VpnNetworkMonitor private constructor(
             val currentRegistration = registration
             registration = null
             listener = null
+            lossListener = null
             validationRecheckAttempt = 0
+            cancelBlockedRecheck()
+            snapshotPending = false
             trackedNetworks?.clearTrackedNetworks()
             scheduler.cancel(debounceOwner)
+            scheduler.cancel(registrationRetryOwner)
             scheduler.cancel(validationRecheckOwner)
             currentRegistration
         }
@@ -87,9 +118,12 @@ internal class VpnNetworkMonitor private constructor(
         awaitOtherCallbacks()
     }
 
-    fun refresh() {
+    fun refresh(afterWake: Boolean = false) {
         val epoch = lifecycleLock.withLock {
             if (startedEpoch == 0L) return
+            // Screen/idle exit can follow a long sleep with an old or exhausted recheck.
+            if (afterWake && blockedRecheckAttempt > 0) cancelBlockedRecheck()
+            snapshotPending = false
             scheduler.cancel(debounceOwner)
             scheduler.cancel(validationRecheckOwner)
             startedEpoch
@@ -112,7 +146,11 @@ internal class VpnNetworkMonitor private constructor(
                         trackedNetworks?.untrackNetwork(event.network)
                         true
                     }
-                    is NetworkEvent.Blocked -> trackedNetworks?.updateBlockedStatus(event.network, event.blocked) == true
+                    is NetworkEvent.Blocked -> {
+                        val changed = trackedNetworks?.updateBlockedStatus(event.network, event.blocked) == true
+                        if (changed && !event.blocked) cancelBlockedRecheck()
+                        changed
+                    }
                 }
             }
             if (!shouldSchedule) return
@@ -121,7 +159,14 @@ internal class VpnNetworkMonitor private constructor(
                 if (!isCurrent(epoch)) return@withLock
                 validationRecheckAttempt = 0
                 scheduler.cancel(validationRecheckOwner)
-                scheduler.schedule(debounceOwner, debounceMillis) {
+                // Read the latest state at the first event's deadline even under a callback storm.
+                val unblocked = event is NetworkEvent.Blocked && !event.blocked
+                if (snapshotPending && !unblocked) return@withLock
+                snapshotPending = true
+                scheduler.schedule(debounceOwner, if (unblocked) 0L else debounceMillis) {
+                    lifecycleLock.withLock {
+                        if (isCurrent(epoch)) snapshotPending = false
+                    }
                     emitCurrentObservation(epoch)
                 }
             }
@@ -141,7 +186,14 @@ internal class VpnNetworkMonitor private constructor(
 
             lifecycleLock.withLock {
                 if (!isCurrent(epoch)) return@withLock
-                if (observation.availability == UnderlyingNetworkAvailability.Unvalidated) {
+                if (observation.availability == UnderlyingNetworkAvailability.Blocked) {
+                    scheduleBlockedRecheck(epoch)
+                } else {
+                    cancelBlockedRecheck()
+                }
+                if (observation.availability == UnderlyingNetworkAvailability.Unvalidated ||
+                    observation.availability == UnderlyingNetworkAvailability.None
+                ) {
                     val delay = validationRecheckDelayMillis(validationRecheckAttempt++)
                     scheduler.schedule(validationRecheckOwner, delay) {
                         emitCurrentObservation(epoch)
@@ -153,6 +205,49 @@ internal class VpnNetworkMonitor private constructor(
             }
         } finally {
             endCallback()
+        }
+    }
+
+    private fun cancelBlockedRecheck() {
+        blockedRecheckOwner?.let(scheduler::cancel)
+        blockedRecheckAttempt = 0
+        blockedRecheckOwner = null
+    }
+
+    // A snapshot can only repeat a cached UID block. A fresh registration asks Android
+    // for the initial blocked status again. Keep the block until Android says otherwise.
+    private fun scheduleBlockedRecheck(epoch: Long) {
+        if (registration == null || blockedRecheckOwner != null || blockedRecheckAttempt >= 2) return
+        val owner = Any()
+        blockedRecheckOwner = owner
+        scheduler.schedule(owner, if (blockedRecheckAttempt == 0) 1_000L else 4_000L) {
+            if (!beginCallback(epoch)) return@schedule
+            try {
+                val blocked = source().availability == UnderlyingNetworkAvailability.Blocked
+                val next = lifecycleLock.withLock {
+                    if (!isCurrent(epoch) || blockedRecheckOwner !== owner) return@schedule
+                    blockedRecheckOwner = null
+                    if (!blocked) return@withLock null
+                    val old = registration ?: return@schedule
+                    blockedRecheckAttempt++
+                    registration = null
+                    trackedNetworks?.clearTrackedNetworks()
+                    snapshotPending = false
+                    scheduler.cancel(debounceOwner)
+                    scheduler.cancel(validationRecheckOwner)
+                    advanceEpoch() to old
+                }
+                if (next == null) {
+                    emitCurrentObservation(epoch)
+                } else {
+                    val (renewedEpoch, previous) = next
+                    previous.close()
+                    registerCallback(renewedEpoch, attempt = 0)
+                    emitCurrentObservation(renewedEpoch)
+                }
+            } finally {
+                endCallback()
+            }
         }
     }
 

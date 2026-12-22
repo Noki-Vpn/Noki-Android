@@ -3,19 +3,24 @@ package com.noki.vpn.ui
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -23,8 +28,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -44,12 +49,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.noki.vpn.data.AppLanguage
-import com.noki.vpn.data.ServerLocation
 import com.noki.vpn.data.RuForeignNode
+import com.noki.vpn.data.ServerLocation
 import com.noki.vpn.data.ServerSelectionMode
 import com.noki.vpn.data.UserProfile
+import com.styropyr0.prismal.sources.PrismalGlassLayer
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
+
 @Composable
 internal fun HomeServerDropdownOverlay(
     modifier: Modifier,
@@ -62,23 +69,16 @@ internal fun HomeServerDropdownOverlay(
     userProfile: UserProfile,
     foreignNodes: List<RuForeignNode> = emptyList(),
     ruRelayEnabled: Boolean = false,
+    backdrop: PrismalGlassLayer? = null,
+    liveGlassEnabled: Boolean = false,
 ) {
     val menuLocations = remember(locations, foreignNodes, ruRelayEnabled, language) {
         serverMenuLocations(locations, foreignNodes, ruRelayEnabled, language)
     }
     var expandedCountry by remember { mutableStateOf<String?>(null) }
-    NokiServerSheetOverlay(
-        modifier = modifier,
-        visible = visible,
-        scale = scale,
-        onCollapse = onCollapse,
-    ) { contentModifier ->
+    @Composable fun Countries(listModifier: Modifier, listScale: Float) {
         HomeServerCountryList(
-            modifier = contentModifier
-                .fillMaxWidth()
-                .padding(horizontal = designDp(NokiUiKitPolicy.homeServerItemHorizontalPaddingDp, scale))
-                .padding(top = designDp(HOME_SERVER_DROPDOWN_FIRST_ITEM_TOP_DP, scale)),
-            scale = scale, language = language, entries = menuLocations,
+            modifier = listModifier, scale = listScale, language = language, entries = menuLocations,
             selectionMode = userProfile.serverSelectionMode,
             selectedCountryCode = userProfile.selectedCountryCode,
             selectedNodeId = userProfile.selectedNodeId,
@@ -88,6 +88,26 @@ internal fun HomeServerDropdownOverlay(
             onCountrySelected = { onLocationSelected(it, ServerSelectionMode.COUNTRY) },
             onAutomaticSelected = { onLocationSelected("", ServerSelectionMode.AUTO) },
         )
+    }
+    if (isTelevision) {
+        if (visible) {
+            val focus = remember { FocusRequester() }
+            Column(modifier.padding(top = 16.dp).focusRequester(focus).focusGroup()) {
+                Text(tr(language, "Выбор страны", "Select country"), color = HomeTextPrimary,
+                    fontSize = 26.sp, modifier = Modifier.padding(bottom = 16.dp))
+                Countries(Modifier.fillMaxWidth().weight(1f), .82f)
+            }
+            LaunchedEffect(focus) { focus.requestFocus() }
+        }
+        return
+    }
+    NokiServerSheetOverlay(
+        modifier = modifier, visible = visible, scale = scale, onCollapse = onCollapse,
+        backdrop = backdrop, liveGlassEnabled = liveGlassEnabled,
+    ) { contentModifier ->
+        Countries(contentModifier.fillMaxWidth()
+            .padding(horizontal = designDp(NokiUiKitPolicy.homeServerItemHorizontalPaddingDp, scale))
+            .padding(top = designDp(HOME_SERVER_DROPDOWN_FIRST_ITEM_TOP_DP, scale)), scale)
     }
 }
 
@@ -171,6 +191,7 @@ internal fun HomeServerCountryList(
                         HorizontalDivider(Modifier.padding(horizontal = designDp(18f, scale)), color = HomeStroke)
                     }
                 }
+                @Composable
                 fun childModifier(index: Int): Modifier {
                     val last = index == totalNodes - 1
                     val bottomRadius = if (last) radius else 0.dp
@@ -224,6 +245,8 @@ private fun NokiServerSheetOverlay(
     visible: Boolean,
     scale: Float,
     onCollapse: () -> Unit,
+    backdrop: PrismalGlassLayer?,
+    liveGlassEnabled: Boolean,
     content: @Composable (Modifier) -> Unit,
 ) {
     val density = LocalDensity.current
@@ -362,14 +385,18 @@ private fun NokiServerSheetOverlay(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .clickable(
+                .nokiFocus().clickable(
                     interactionSource = passthroughBlockerInteractionSource,
                     indication = null,
                     onClick = {},
                 ),
         ) {
             Box(
-                modifier = sheetVisualModifier.clip(dropdownSheetShape).background(SettingsBgSoft),
+                modifier = sheetVisualModifier.nokiGlassSurface(
+                    shape = dropdownSheetShape, backdrop = backdrop, liveGlassEnabled = liveGlassEnabled,
+                    surfaceColor = Color(0xD51C1D1D), simpleSurfaceColor = Color(0xFF1C1D1D),
+                    blurRadiusDp = 22f, backdropShadowsEnabled = false,
+                ),
             )
             Box(
                 modifier = sheetContentClipModifier.clip(dropdownSheetShape),

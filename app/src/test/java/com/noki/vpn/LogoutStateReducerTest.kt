@@ -3,6 +3,7 @@ package com.noki.vpn
 import com.noki.vpn.data.UserProfile
 import com.noki.vpn.data.RuForeignNode
 import com.noki.vpn.data.VlessProfile
+import com.noki.vpn.data.VpnEndpointOption
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -10,6 +11,21 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LogoutStateReducerTest {
+    @Test
+    fun logoutDropsNokiNvCredentialsAndCachedEndpointOptions() {
+        val result = LogoutStateReducer.reduce(AppUiState(
+            isAuthenticated = true,
+            profile = VlessProfile(proxyType = "nokinv", endpointCode = "nv", nokinvToken = "A".repeat(43),
+                nokinvCredentialGeneration = 3, vpnUsername = "old-user"),
+            endpointOptions = listOf(VpnEndpointOption(code = "nv")),
+        ))
+        assertEquals("", result.profile.endpointCode)
+        assertEquals("", result.profile.vpnUsername)
+        assertEquals("", result.profile.nokinvToken)
+        assertEquals(0, result.profile.nokinvCredentialGeneration)
+        assertTrue(result.endpointOptions.isEmpty())
+    }
+
     @Test
     fun logoutFromPendingCredentialsClearsPasswordsAndDoesNotReenterRegistration() {
         val pending = AppUiState(

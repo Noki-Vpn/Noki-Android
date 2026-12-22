@@ -1,6 +1,7 @@
 package com.noki.vpn.data
 
 import android.content.Context
+import android.os.SystemClock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.currentCoroutineContext
@@ -9,7 +10,7 @@ import kotlinx.coroutines.ensureActive
 class VpnStartCoordinator internal constructor(
     private val sessionPreparer: VpnSessionPreparer,
     private val networkSignature: () -> String? = { null },
-    private val nowMillis: () -> Long = { System.nanoTime() / 1_000_000L },
+    private val nowMillis: () -> Long = SystemClock::elapsedRealtime,
     private val onDiagnostic: (String) -> Unit = {},
 ) {
     constructor(
@@ -87,14 +88,17 @@ class VpnStartCoordinator internal constructor(
         )
     }
 
+    // A request sent before sleep can finish after wake. It shares the grant's original lifetime.
+    private fun isFresh(startedAt: Long) = nowMillis() - startedAt in 0 until 60_000L
+
     suspend fun prepareInAdvance(token: String, settings: StoredSettings, knownDevices: List<BackendDevice>) {
         if (settings.advancedSettings.ruRelayEnabled || settings.advancedSettings.multiHop.enabled) return
         val selection = VpnSessionSelection(countryCode = settings.userProfile.selectedCountryCode)
         val key = preparationKey(token, settings, selection) ?: return
         val pending = synchronized(preparedLock) {
-            if (prepared?.let { it.key == key && nowMillis() - it.createdAt in 0 until 60_000L } == true) return
-            if (preparing?.key == key) return
-            PendingPreparation(key, CompletableDeferred<Result>()).also { preparing = it }
+            if (prepared?.let { it.key == key && isFresh(it.startedAt) } == true) return
+            if (preparing?.let { it.key == key && isFresh(it.startedAt) } == true) return
+            PendingPreparation(key, nowMillis(), CompletableDeferred<Result>()).also { preparing = it }
         }
         try {
             val result = prepare(token, settings, knownDevices, selection)
@@ -102,7 +106,9 @@ class VpnStartCoordinator internal constructor(
                 throw UnusableFreshProfileException()
             }
             synchronized(preparedLock) {
-                if (preparing === pending) prepared = Prepared(key, nowMillis(), result)
+                if (preparing === pending && isFresh(pending.startedAt)) {
+                    prepared = Prepared(key, pending.startedAt, result)
+                }
             }
             pending.result.complete(result)
         } catch (error: Throwable) {
@@ -115,7 +121,7 @@ class VpnStartCoordinator internal constructor(
 
     private suspend fun consumePrepared(token: String, settings: StoredSettings, selection: VpnSessionSelection): Result? {
         val key = preparationKey(token, settings, selection) ?: return null
-        val pending = synchronized(preparedLock) { preparing?.takeIf { it.key == key } }
+        val pending = synchronized(preparedLock) { preparing?.takeIf { it.key == key && isFresh(it.startedAt) } }
         if (pending != null) {
             onDiagnostic("stage=prepared_cache; wait=in_flight")
             try { pending.result.await() } catch (_: CancellationException) {
@@ -124,10 +130,10 @@ class VpnStartCoordinator internal constructor(
             if (networkSignature() != key.network) return null
         }
         val hit = synchronized(preparedLock) {
-            prepared?.takeIf { it.key == key && nowMillis() - it.createdAt in 0 until 60_000L }
+            prepared?.takeIf { it.key == key && isFresh(it.startedAt) }
                 ?.also { prepared = null }
         } ?: return null
-        onDiagnostic("stage=prepared_cache; hit=true; age_ms=${nowMillis() - hit.createdAt}")
+        onDiagnostic("stage=prepared_cache; hit=true; age_ms=${nowMillis() - hit.startedAt}")
         return hit.result.copy(settings = settings.copy(
             profile = hit.result.settings.profile,
             endpointOptions = hit.result.settings.endpointOptions,
@@ -189,8 +195,8 @@ class VpnStartCoordinator internal constructor(
 
     private companion object {
         data class PreparationKey(val network: String, val token: String, val settings: StoredSettings, val selection: VpnSessionSelection)
-        data class Prepared(val key: PreparationKey, val createdAt: Long, val result: Result)
-        data class PendingPreparation(val key: PreparationKey, val result: CompletableDeferred<Result>)
+        data class Prepared(val key: PreparationKey, val startedAt: Long, val result: Result)
+        data class PendingPreparation(val key: PreparationKey, val startedAt: Long, val result: CompletableDeferred<Result>)
         val preparedLock = Any()
         var prepared: Prepared? = null
         var preparing: PendingPreparation? = null

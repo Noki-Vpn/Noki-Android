@@ -1,10 +1,9 @@
 package com.noki.vpn.ui
 
-import androidx.compose.runtime.getValue
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
@@ -18,51 +17,50 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
-import androidx.compose.material3.Icon
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.noki.vpn.data.AppLanguage
-import com.noki.vpn.data.ServerLocation
 import com.noki.vpn.data.RuForeignNode
+import com.noki.vpn.data.ServerLocation
 import com.noki.vpn.data.VpnServer
 import com.noki.vpn.data.ruCountryDisplayName
 import com.noki.vpn.data.usesRuForeignNodeCatalog
-import com.styropyr0.prismal.sources.PrismalGlassLayer
 import java.util.Locale
 
 internal data class HomeServerMenuEntry(
@@ -119,27 +117,8 @@ internal fun HomeDropdownArrowButton(
     modifier: Modifier,
     scale: Float,
     arrowRotation: Float,
-    backdrop: PrismalGlassLayer?,
-    liveGlassEnabled: Boolean,
 ) {
-    val shape = RoundedCornerShape(percent = 50)
-    Box(
-        modifier = modifier
-            .nokiGlassSurface(
-                shape = shape,
-                backdrop = backdrop,
-                liveGlassEnabled = liveGlassEnabled,
-                scale = 1f,
-                elevationDp = 14f,
-                shadowAlpha = if (liveGlassEnabled) 0.05f else NokiUiKitPolicy.simpleSurfaceShadowAlpha,
-                highlightAlpha = 0.30f,
-                surfaceColor = SettingsTextMuted.copy(alpha = 0.05f),
-                simpleSurfaceColor = SettingsBgSoft,
-                blurAndLensEnabled = false,
-                backdropShadowsEnabled = false,
-                dropShadowRadiusDp = 4f,
-            ),
-    ) {
+    Box(modifier = modifier) {
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
@@ -148,18 +127,18 @@ internal fun HomeDropdownArrowButton(
                 },
         ) {
             val strokeWidth = designDp(2.2f, scale).toPx()
-            val arrowHalfWidth = designDp(6.2f, scale).toPx()
-            val arrowHalfHeight = designDp(4.0f, scale).toPx()
+            val arrowHalfWidth = designDp(4.8f, scale).toPx()
+            val arrowHalfHeight = designDp(3f, scale).toPx()
             val arrowCenterY = center.y + designDp(1f, scale).toPx()
             drawLine(
-                color = HomeAccentPrimary,
+                color = HomeTextPrimary,
                 start = Offset(center.x - arrowHalfWidth, arrowCenterY - arrowHalfHeight),
                 end = Offset(center.x, arrowCenterY + arrowHalfHeight),
                 strokeWidth = strokeWidth,
                 cap = StrokeCap.Round,
             )
             drawLine(
-                color = HomeAccentPrimary,
+                color = HomeTextPrimary,
                 start = Offset(center.x, arrowCenterY + arrowHalfHeight),
                 end = Offset(center.x + arrowHalfWidth, arrowCenterY - arrowHalfHeight),
                 strokeWidth = strokeWidth,
@@ -216,7 +195,7 @@ internal fun HomeServerMenuItem(
                     this.selected = selected
                     if (contentDescription != null) this.contentDescription = contentDescription
                 }
-                .clickable(
+                .nokiFocus().clickable(
                     interactionSource = interactionSource,
                     indication = null,
                     enabled = online,
@@ -288,7 +267,7 @@ internal fun HomeServerMenuItem(
             Box(
                 modifier = Modifier.size(designDp(48f, scale).coerceAtLeast(48.dp))
                     .semantics { stateDescription = expandedLabel }
-                    .clickable(
+                    .nokiFocus().clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         role = Role.Button,
@@ -320,16 +299,22 @@ internal fun AutomaticServerMarker(scale: Float, sizeDp: Float) {
     }
 }
 
+@Composable
 internal fun Modifier.homeServerItemSurface(
     shape: Shape,
     selected: Boolean = false,
 ): Modifier = clip(shape).background(homeServerItemSurfaceColor(selected))
 
-internal fun homeServerItemSurfaceColor(selected: Boolean): Color = lerp(
-    SettingsBgSoft,
-    if (selected) HomeAccentPrimary else HomeTextPrimary,
-    if (selected) 0.18f else 0.07f,
-)
+@Composable
+internal fun homeServerItemSurfaceColor(selected: Boolean): Color {
+    val glass = LocalNokiBackdrop.current != null
+    val base = if (glass) NokiBgLighter else NokiSimplePanel
+    return when {
+        selected -> lerp(base, HomeAccentPrimary, 0.16f)
+        glass -> lerp(base, HomeTextPrimary, 0.045f)
+        else -> base
+    }
+}
 
 @Composable
 internal fun CountryFlagMarker(

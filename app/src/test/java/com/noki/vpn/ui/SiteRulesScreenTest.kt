@@ -13,7 +13,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
-import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.isOn
+import androidx.compose.ui.test.isOff
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import com.noki.vpn.AdvancedSettingsStateReducer
@@ -58,13 +59,13 @@ class SiteRulesScreenTest {
                 }
             }
         }
-        compose.onNodeWithText("on").performClick()
-        compose.onNodeWithText("off").assertIsDisplayed()
+        compose.onNode(isOn()).performClick()
+        compose.onNode(isOff()).assertIsDisplayed()
         assertFalse(preset in codec.decode(raw).advancedSettings.bypassDomains)
         compose.runOnIdle { stored = codec.decode(raw) }
-        compose.onNodeWithText("off").assertIsDisplayed()
-        compose.onNodeWithText("off").performClick()
-        compose.onNodeWithText("on").assertIsDisplayed()
+        compose.onNode(isOff()).assertIsDisplayed()
+        compose.onNode(isOff()).performClick()
+        compose.onNode(isOn()).assertIsDisplayed()
         assertEquals(listOf(preset), codec.decode(raw).advancedSettings.bypassDomains)
         controller.pause().stop().destroy()
     }

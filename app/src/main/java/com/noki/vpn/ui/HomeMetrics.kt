@@ -1,27 +1,23 @@
 package com.noki.vpn.ui
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,292 +25,79 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.noki.vpn.R
 import com.noki.vpn.data.AppLanguage
 import com.noki.vpn.data.DeviceTrafficMonitor
-import com.noki.vpn.data.ServerLocation
 import com.noki.vpn.data.VpnConnectionState
 import com.styropyr0.prismal.sources.PrismalGlassLayer
 import java.util.Locale
 import kotlinx.coroutines.delay
+
 @Composable
 internal fun HomeMetricsPanel(
     modifier: Modifier,
     scale: Float,
     language: AppLanguage,
     metrics: HomeMetricsSnapshot,
-    backdrop: PrismalGlassLayer?,
-    liveGlassEnabled: Boolean,
 ) {
-    val speedUnit = "Mb/s"
-    val traffic = com.noki.vpn.data.TrafficFormat.bytes(metrics.sessionBytes ?: 0L, AppLanguage.EN)
-    Row(
-        modifier = modifier
-            .fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(
-            space = designDp(NokiUiKitPolicy.homeMetricsColumnGapDp, scale),
-            alignment = Alignment.CenterHorizontally,
-        ),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        HomeMetricColumn(
-            top = HomeMetricRowUi(
-                title = tr(language, "Отдача", "Upload"),
-                value = metrics.upload ?: "--",
-                unit = speedUnit,
-                icon = HomeMetricIcon.Upload,
-            ),
-            bottom = HomeMetricRowUi(
-                title = tr(language, "Загрузка", "Download"),
-                value = metrics.download ?: "--",
-                unit = speedUnit,
-                icon = HomeMetricIcon.Download,
-            ),
-            scale = scale,
-            backdrop = backdrop,
-            liveGlassEnabled = liveGlassEnabled,
-        )
-        HomeMetricColumn(
-            top = HomeMetricRowUi(
-                title = tr(language, "Задержка", "Latency"),
-                value = metrics.latency ?: "--",
-                unit = "ms",
-                icon = HomeMetricIcon.Latency,
-            ),
-            bottom = HomeMetricRowUi(
-                title = tr(language, "Трафик", "Traffic"),
-                value = traffic.value.takeIf { metrics.sessionBytes != null } ?: "--",
-                unit = traffic.unit.replace('B', 'b'),
-                icon = HomeMetricIcon.Traffic,
-            ),
-            scale = scale,
-            backdrop = backdrop,
-            liveGlassEnabled = liveGlassEnabled,
-        )
-    }
-}
-
-@Composable
-internal fun HomeMetricColumn(
-    top: HomeMetricRowUi,
-    bottom: HomeMetricRowUi,
-    scale: Float,
-    backdrop: PrismalGlassLayer?,
-    liveGlassEnabled: Boolean,
-) {
-    HomeSettingsGlassSurface(
-        modifier = Modifier
-            .width(designDp(NokiUiKitPolicy.homeMetricsColumnWidthDp, scale))
-            .height(designDp(NokiUiKitPolicy.homeMetricsHeightDp, scale)),
-        backdrop = backdrop,
-        liveGlassEnabled = liveGlassEnabled,
-    ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                HomeMetricSegment(
-                    row = top,
-                    scale = scale,
-                )
-                HomeMetricSegment(
-                    row = bottom,
-                    scale = scale,
-                )
+    val speedUnit = tr(language, "МБ/с", "MB/s")
+    val amount = com.noki.vpn.data.TrafficFormat.bytes(metrics.sessionBytes ?: 0L, language)
+    val unitColor = Color(0xFFBDCCC3)
+    val tv = isTelevision
+    @Composable
+    fun RowScope.Reading(label: String, raw: String?, unit: String) {
+        val value = raw?.let { if (language == AppLanguage.RU) it.replace('.', ',') else it } ?: "—"
+        Column(Modifier.weight(1f), horizontalAlignment = if (tv) Alignment.Start else Alignment.CenterHorizontally) {
+            Text(label, color = unitColor, fontSize = if (tv) 13.sp else designSp(10f, scale), maxLines = 1)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(value, fontFamily = FontFamily.SansSerif, color = HomeTextPrimary,
+                    fontSize = if (tv) (if (value.length > 4) 15.sp else 19.sp) else designSp(if (value.length > 5) 14f else 17f, scale),
+                    modifier = Modifier.alignByBaseline(), maxLines = 1)
+                Text(unit, color = unitColor, fontSize = if (tv) 13.sp else designSp(10f, scale),
+                    modifier = Modifier.padding(start = designDp(4f, scale)).alignByBaseline(), maxLines = 1)
             }
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .fillMaxWidth()
-                    .height(designDp(1f, scale))
-                    .padding(horizontal = designDp(NokiUiKitPolicy.homeMetricsDividerInsetDp, scale))
-                    .background(HomeStroke),
-            )
         }
+    }
+    @Composable fun RowScope.Speeds() {
+        Reading(tr(language, "Загрузка", "Download"), metrics.download, speedUnit)
+        Reading(tr(language, "Отдача", "Upload"), metrics.upload, speedUnit)
+    }
+    @Composable fun RowScope.Session() {
+        Reading(tr(language, "Задержка", "Latency"), metrics.latency, tr(language, "мс", "ms"))
+        Reading(tr(language, "За сессию", "Session"), amount.value.takeIf { metrics.sessionBytes != null }, amount.unit)
+    }
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        Speeds()
+        Session()
     }
 }
 
 @Composable
-internal fun HomeMetricSegment(
-    row: HomeMetricRowUi,
-    scale: Float,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(designDp(NokiUiKitPolicy.homeMetricsRowHeightDp, scale))
-            .padding(
-                horizontal = designDp(15f, scale),
-            ),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        HomeMetricIconCanvas(
-            icon = row.icon,
-            modifier = Modifier
-                .size(designDp(14f, scale))
-                .offset(y = metricIconOffsetY(row.icon, scale)),
-            scale = scale,
-        )
-        Spacer(modifier = Modifier.width(metricIconGap(row.icon, scale)))
-        Text(
-            text = row.title,
-            color = HomeTextSecondary,
-            fontFamily = ManropeFontFamily,
-            fontWeight = FontWeight.Normal,
-            fontSize = designSp(12f, scale),
-            letterSpacing = 0.12.sp,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
-            modifier = Modifier.weight(1f),
-        )
-        Spacer(modifier = Modifier.width(metricValueGap(row.icon, scale)))
-        Text(
-            text = row.value,
-            color = HomeTextPrimary,
-            fontFamily = ManropeFontFamily,
-            fontWeight = FontWeight.Normal,
-            fontSize = designSp(14f, scale),
-            letterSpacing = 0.14.sp,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
-        )
-        Spacer(modifier = Modifier.width(designDp(4f, scale)))
-        Text(
-            text = row.unit,
-            color = HomeTextSecondary,
-            fontFamily = ManropeFontFamily,
-            fontWeight = FontWeight.Normal,
-            fontSize = designSp(12f, scale),
-            letterSpacing = 0.12.sp,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
-        )
+internal fun TvConnectionStatus(status: String, statusColor: Color, time: String?) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Box(Modifier.size(10.dp).background(statusColor, RoundedCornerShape(50)))
+        Text(status, Modifier.weight(1f), fontSize = 30.sp, lineHeight = 42.sp, color = HomeTextPrimary,
+            fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (time != null) Text(time, color = HomeTextSecondary, fontSize = 21.sp)
     }
-}
-
-internal fun metricIconGap(icon: HomeMetricIcon, scale: Float): Dp {
-    return when (icon) {
-        HomeMetricIcon.Upload,
-        HomeMetricIcon.Download -> designDp(8f, scale)
-        HomeMetricIcon.Latency -> designDp(6f, scale)
-        HomeMetricIcon.Traffic -> designDp(7f, scale)
-    }
-}
-
-internal fun metricIconOffsetY(icon: HomeMetricIcon, scale: Float): Dp {
-    return when (icon) {
-        HomeMetricIcon.Latency -> -designDp(2f, scale)
-        HomeMetricIcon.Upload,
-        HomeMetricIcon.Download,
-        HomeMetricIcon.Traffic -> 0.dp
-    }
-}
-
-internal fun metricValueGap(icon: HomeMetricIcon, scale: Float): Dp {
-    return when (icon) {
-        HomeMetricIcon.Upload,
-        HomeMetricIcon.Download -> designDp(8f, scale)
-        HomeMetricIcon.Latency -> designDp(10f, scale)
-        HomeMetricIcon.Traffic -> designDp(12f, scale)
-    }
-}
-
-@Composable
-internal fun HomeMetricIconCanvas(
-    icon: HomeMetricIcon,
-    modifier: Modifier,
-    scale: Float,
-) {
-    Canvas(modifier = modifier) {
-        when (icon) {
-            HomeMetricIcon.Upload -> drawTrafficArrow(up = true, scale = scale)
-            HomeMetricIcon.Download -> drawTrafficArrow(up = false, scale = scale)
-            HomeMetricIcon.Latency -> drawLatencyBars(scale = scale)
-            HomeMetricIcon.Traffic -> drawSessionTraffic(scale = scale)
-        }
-    }
-}
-
-internal fun DrawScope.drawTrafficArrow(up: Boolean, scale: Float) {
-    val stroke = designDp(1.5f, scale).toPx()
-    val color = HomeAccentPrimary
-    val topY = size.height * 0.18f
-    val bottomY = size.height * 0.82f
-    val shaftStart = if (up) bottomY else topY
-    val shaftEnd = if (up) topY else bottomY
-    drawLine(
-        color = color,
-        start = Offset(size.width * 0.5f, shaftStart),
-        end = Offset(size.width * 0.5f, shaftEnd),
-        strokeWidth = stroke,
-        cap = StrokeCap.Round,
-    )
-    val headY = shaftEnd
-    val wingY = if (up) headY + size.height * 0.22f else headY - size.height * 0.22f
-    drawLine(
-        color = color,
-        start = Offset(size.width * 0.5f, headY),
-        end = Offset(size.width * 0.24f, wingY),
-        strokeWidth = stroke,
-        cap = StrokeCap.Round,
-    )
-    drawLine(
-        color = color,
-        start = Offset(size.width * 0.5f, headY),
-        end = Offset(size.width * 0.76f, wingY),
-        strokeWidth = stroke,
-        cap = StrokeCap.Round,
-    )
-}
-
-internal fun DrawScope.drawLatencyBars(scale: Float) {
-    val barWidth = designDp(2.2f, scale).toPx()
-    val corner = CornerRadius(barWidth / 2f, barWidth / 2f)
-    val bars = listOf(0.30f, 0.50f, 0.72f)
-    bars.forEachIndexed { index, heightFraction ->
-        val x = size.width * (0.22f + index * 0.26f)
-        val barHeight = size.height * heightFraction
-        drawRoundRect(
-            color = HomeAccentPrimary,
-            topLeft = Offset(x, size.height - barHeight),
-            size = Size(barWidth, barHeight),
-            cornerRadius = corner,
-        )
-    }
-}
-
-internal fun DrawScope.drawSessionTraffic(scale: Float) {
-    val stroke = designDp(1.5f, scale).toPx()
-    fun arrow(x: Float, up: Boolean) {
-        val topY = size.height * 0.18f
-        val bottomY = size.height * 0.82f
-        val headY = if (up) topY else bottomY
-        val wingY = if (up) topY + size.height * 0.22f else bottomY - size.height * 0.22f
-        drawLine(HomeAccentPrimary, Offset(x, if (up) bottomY else topY), Offset(x, headY), stroke, StrokeCap.Round)
-        drawLine(HomeAccentPrimary, Offset(x, headY), Offset(x - size.width * 0.16f, wingY), stroke, StrokeCap.Round)
-        drawLine(HomeAccentPrimary, Offset(x, headY), Offset(x + size.width * 0.16f, wingY), stroke, StrokeCap.Round)
-    }
-    arrow(size.width * 0.34f, up = true)
-    arrow(size.width * 0.66f, up = false)
 }
 
 @Composable
@@ -322,29 +105,39 @@ internal fun HomePowerButton(
     modifier: Modifier,
     scale: Float,
     connectionState: VpnConnectionState,
-    backdrop: PrismalGlassLayer?,
-    liveGlassEnabled: Boolean,
+    language: AppLanguage,
     onClick: () -> Unit,
 ) {
+    val label = when (connectionState) {
+        VpnConnectionState.CONNECTED -> tr(language, "Отключить VPN", "Disconnect VPN")
+        VpnConnectionState.CONNECTING -> tr(language, "Отменить подключение", "Cancel connection")
+        else -> tr(language, "Подключить VPN", "Connect VPN")
+    }
+    val buttonColor = when (connectionState) {
+        VpnConnectionState.CONNECTED, VpnConnectionState.CONNECTING -> HomeAccentPrimary
+        VpnConnectionState.DISCONNECTED, VpnConnectionState.FAILED -> HomePowerIdle
+    }
+    if (isTelevision) {
+        val shape = RoundedCornerShape(16.dp)
+        Row(modifier.nokiActionBackground(buttonColor, shape)
+            .semantics { contentDescription = label }.nokiClick(shape = shape, onClick = onClick),
+            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically) {
+            HomeVector(R.drawable.home_power_icon_vector, Modifier.size(20.dp, 22.dp))
+            Text(label, color = NokiOnAccent, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+        }
+        return
+    }
     val shape = RoundedCornerShape(designDp(20f, scale))
     val interactionSource = remember { MutableInteractionSource() }
-    val buttonColor = when (connectionState) {
-        VpnConnectionState.CONNECTED -> HomeAccentPrimary
-        VpnConnectionState.CONNECTING -> HomeAccentPrimary
-        VpnConnectionState.FAILED -> HomeWarning
-        VpnConnectionState.DISCONNECTED -> HomeWarning
-    }
 
     Box(
-        modifier = modifier
-            .nokiTintedActionSurface(
-                shape = shape,
-                color = buttonColor,
-                backdrop = backdrop,
-                liveGlassEnabled = liveGlassEnabled,
-            )
+        contentAlignment = Alignment.Center,
+        modifier = modifier.semantics {
+            contentDescription = label
+        }.nokiActionBackground(buttonColor, shape)
             .clip(shape)
-            .clickable(
+            .nokiFocus(shape).clickable(
                 interactionSource = interactionSource,
                 indication = ripple(color = Color.White),
                 onClick = onClick,
@@ -352,12 +145,7 @@ internal fun HomePowerButton(
     ) {
         HomeVector(
             resId = R.drawable.home_power_icon_vector,
-            modifier = Modifier
-                .offset(
-                    x = designDp(76f, scale),
-                    y = designDp(29f, scale),
-                )
-                .width(designDp(28f, scale))
+            modifier = Modifier.width(designDp(28f, scale))
                 .height(designDp(30f, scale)),
         )
     }
@@ -371,6 +159,7 @@ internal fun HomeStatusCard(
     liveGlassEnabled: Boolean,
     timeLabel: String,
     statusLabel: String,
+    statusColor: Color,
 ) {
     HomeSettingsGlassSurface(
         modifier = modifier,
@@ -378,36 +167,36 @@ internal fun HomeStatusCard(
         liveGlassEnabled = liveGlassEnabled,
     ) {
         Column(
-            modifier = Modifier.width(designDp(150f, scale)),
+            modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text(
                 text = timeLabel,
                 color = HomeTextPrimary,
                 fontFamily = ManropeFontFamily,
-                fontWeight = FontWeight.Bold,
+                fontWeight = FontWeight.Normal,
                 fontSize = designSp(18f, scale),
                 letterSpacing = 0.18.sp,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
                 softWrap = false,
                 style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = true)),
-                modifier = Modifier.width(designDp(150f, scale)),
+                modifier = Modifier.fillMaxWidth(),
             )
             Box(modifier = Modifier.height(1.dp))
             Text(
                 text = statusLabel,
-                color = HomeTextPrimary,
+                color = statusColor,
                 fontFamily = ManropeFontFamily,
                 fontWeight = FontWeight.Normal,
-                fontSize = designSp(11f, scale),
+                fontSize = designSp(12f, scale),
                 letterSpacing = 0.11.sp,
                 textAlign = TextAlign.Center,
                 maxLines = 2,
                 softWrap = true,
                 overflow = TextOverflow.Ellipsis,
                 style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = true)),
-                modifier = Modifier.width(designDp(150f, scale)),
+                modifier = Modifier.fillMaxWidth(),
             )
         }
     }
@@ -457,8 +246,8 @@ internal fun currentMetrics(
         else -> selectedLocation?.latencyMs
     }
     return HomeMetricsSnapshot(
-        download = deviceTraffic.downloadMbps.takeIf { isConnected },
-        upload = deviceTraffic.uploadMbps.takeIf { isConnected },
+        download = deviceTraffic.downloadMegabytesPerSecond.takeIf { isConnected },
+        upload = deviceTraffic.uploadMegabytesPerSecond.takeIf { isConnected },
         latency = serverLatency?.takeIf { it > 0 }?.toString(),
         sessionBytes = deviceTraffic.sessionBytes.takeIf { isConnected },
     )
@@ -472,10 +261,10 @@ internal fun rememberDeviceTrafficSnapshot(
     if (!enabled || connectionState != VpnConnectionState.CONNECTED) {
         return HomeDeviceTrafficSnapshot()
     }
-    val snapshot by DeviceTrafficMonitor.snapshot.collectAsState()
+    val snapshot by DeviceTrafficMonitor.snapshot.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.RESUMED)
     return HomeDeviceTrafficSnapshot(
-        downloadMbps = snapshot.downloadMbps?.formatMetricValue(),
-        uploadMbps = snapshot.uploadMbps?.formatMetricValue(),
+        downloadMegabytesPerSecond = snapshot.downloadMbps?.let { (it / 8.0).formatMetricValue() },
+        uploadMegabytesPerSecond = snapshot.uploadMbps?.let { (it / 8.0).formatMetricValue() },
         sessionBytes = snapshot.sessionBytes,
     )
 }
@@ -488,15 +277,18 @@ internal fun rememberConnectionTimeLabel(
 ): String {
     var label by remember { mutableStateOf("--:--") }
 
-    LaunchedEffect(connectionState, connectedAtMillis, enabled) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(connectionState, connectedAtMillis, enabled, lifecycle) {
         if (!enabled || connectionState != VpnConnectionState.CONNECTED || connectedAtMillis == null) {
             label = "--:--"
             return@LaunchedEffect
         }
 
-        while (true) {
-            label = formatConnectionDuration(System.currentTimeMillis() - connectedAtMillis)
-            kotlinx.coroutines.delay(1_000)
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                label = formatConnectionDuration(System.currentTimeMillis() - connectedAtMillis)
+                kotlinx.coroutines.delay(1_000)
+            }
         }
     }
 

@@ -15,11 +15,12 @@ class RuRelayCatalogTest {
     @Test fun selectionUsesOnlyDynamicWeightsAndNeverInventsTcpOnWireGuardNodes() {
         val json = JSONObject("""{"route_version":1,"entry_node_id":null,"exit_node_id":null,
             "relays":[{"id":"22222222-2222-4222-8222-222222222222","name":"RU","country_code":"RU",
-                "available":true,"pair_ready":true,"weight":999,"selection_weight":4,
+                "available":true,"pair_ready":true,"weight":999,"selection_weight":4,"wireguard_dual_stack_available":true,
                 "metrics_at":"2026-11-18T00:00:00Z","probe_ip":"203.0.113.4","probe_host":null,"probe_port":null}],
             "foreign_nodes":[{"id":"11111111-1111-4111-8111-111111111111","name":"NL","country_code":"NL","weight":999}]}""")
         val catalog = RuRelayCatalogJsonParser.parse(json, null)
         assertEquals(4, catalog.relays.single().selectionWeight)
+        assertEquals(true, catalog.relays.single().wireguardDualStackAvailable)
         assertEquals("203.0.113.4", catalog.relays.single().probeIp)
         assertEquals(null, catalog.relays.single().probePort)
         assertEquals(1, catalog.foreignNodes.single().selectionWeight)
@@ -45,6 +46,7 @@ class RuRelayCatalogTest {
         val result = BackendApiClient(client, "https://api.example").ruRelayCatalog("access", readyId, "proof")
         assertEquals(listOf(RuForeignNode(exitId, "NL overlay", "NL")), result.foreignNodes)
         assertEquals(listOf(readyId, offlineId), result.relays.map { it.id })
+        assertEquals(false, result.relays.first().wireguardDualStackAvailable)
         assertEquals(listOf(true, false), result.relays.map { it.available && it.pairReady })
         assertEquals("entry_unready", result.relays[1].unavailableReason)
         assertEquals(null, observed!!.url.queryParameter("exit_node_id"))

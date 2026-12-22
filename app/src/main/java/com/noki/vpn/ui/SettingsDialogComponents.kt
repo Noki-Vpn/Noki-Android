@@ -1,6 +1,7 @@
 package com.noki.vpn.ui
 
-import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
+import android.view.KeyEvent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -9,26 +10,17 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -37,12 +29,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -50,74 +46,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.noki.vpn.data.AppLanguage
-import com.styropyr0.prismal.sources.PrismalGlassLayer
-import com.styropyr0.prismal.drawPrismalGlass
-import com.styropyr0.prismal.effects.prismalBlur
-import com.styropyr0.prismal.effects.colorControls
-import com.styropyr0.prismal.effects.prismalLens
-import com.styropyr0.prismal.specular.PrismalSpecular
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-
-internal fun Modifier.settingsDialogGlassSurface(
-    shape: Shape,
-    scale: Float,
-    backdrop: PrismalGlassLayer?,
-    liveGlassEnabled: Boolean,
-    showBorder: Boolean = true,
-): Modifier = clip(shape)
-    .then(
-        if (liveGlassEnabled && backdrop != null) {
-            Modifier.drawPrismalGlass(
-                backdrop = backdrop,
-                shape = { shape },
-                effects = {
-                    colorControls(
-                        saturation = 1.5f,
-                        contrast = 1f,
-                        brightness = -0.1f,
-                    )
-                    prismalBlur(settingsDp(40f, scale).toPx())
-                    prismalLens(
-                        settingsDp(8f, scale).toPx(),
-                        settingsDp(10f, scale).toPx(),
-                    )
-                },
-                specular = {
-                    PrismalSpecular.Default.copy(alpha = 0.22f)
-                },
-                onDrawSurface = {
-                    drawRect(SettingsBgLighter.copy(alpha = 0.42f))
-                },
-            )
-        } else {
-            Modifier.background(
-                glassSurfaceColor(SettingsBgLighter.copy(alpha = 0.42f), liveGlassEnabled),
-                shape,
-            )
-        },
-    )
-    .then(
-        if (liveGlassEnabled) {
-            Modifier.background(SettingsBgLighter.copy(alpha = 0.42f), shape)
-        } else {
-            Modifier
-        },
-    )
-    .then(
-        if (showBorder) {
-            Modifier.border(BorderStroke(1.dp, SettingsStroke.copy(alpha = 0.9f)), shape)
-        } else {
-            Modifier
-        },
-    )
 
 @Composable
 internal fun SettingsLogoutConfirmDialog(
     language: AppLanguage,
-    scale: Float,
-    backdrop: PrismalGlassLayer?,
-    liveGlassEnabled: Boolean,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
@@ -131,9 +66,6 @@ internal fun SettingsLogoutConfirmDialog(
         dismissText = tr(language, "Отмена", "Cancel"),
         confirmText = tr(language, "Выйти", "Logout"),
         confirmIsDanger = true,
-        scale = scale,
-        backdrop = backdrop,
-        liveGlassEnabled = liveGlassEnabled,
         onDismiss = onDismiss,
         onConfirm = onConfirm,
     )
@@ -147,95 +79,34 @@ internal fun SettingsConfirmDialog(
     confirmText: String,
     confirmIsDanger: Boolean,
     confirmHoldDurationMillis: Int = 0,
-    scale: Float,
-    backdrop: PrismalGlassLayer?,
-    liveGlassEnabled: Boolean,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
-    BackHandler(onBack = onDismiss)
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.18f))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onDismiss,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        val shape = RoundedCornerShape(settingsDp(20f, scale))
-        Column(
-            modifier = Modifier
-                .width(settingsDp(330f, scale))
-                .settingsDialogGlassSurface(
-                    shape = shape,
-                    scale = scale,
-                    backdrop = backdrop,
-                    liveGlassEnabled = liveGlassEnabled,
-                )
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
-                )
-                .padding(
-                    horizontal = settingsDp(20f, scale),
-                    vertical = settingsDp(20f, scale),
-                ),
-            verticalArrangement = Arrangement.spacedBy(settingsDp(18f, scale)),
-            horizontalAlignment = Alignment.Start,
-        ) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(settingsDp(10f, scale)),
-                horizontalAlignment = Alignment.Start,
-            ) {
-                SettingsText(
-                    text = title,
-                    fontSize = 18f,
-                    lineHeight = 21.6f,
-                    letterSpacing = 0.18f,
-                    color = SettingsTextPrimary,
-                    fontWeight = FontWeight.SemiBold,
-                    scale = scale,
-                    modifier = Modifier.fillMaxWidth(),
-                    maxLines = 2,
-                )
-                SettingsText(
-                    text = message,
-                    fontSize = 12f,
-                    lineHeight = 16f,
-                    letterSpacing = 0.12f,
-                    color = SettingsTextSecondary,
-                    scale = scale,
-                    modifier = Modifier.fillMaxWidth(),
-                    maxLines = 3,
-                )
-            }
+    NokiDialog(title, onDismiss) {
+        Text(message, color = NokiTextSecondary, fontSize = 14.sp, lineHeight = 20.sp)
+        NokiDialogActions(dismissText, confirmText, onDismiss, onConfirm,
+            danger = confirmIsDanger, holdDurationMillis = confirmHoldDurationMillis)
+    }
+}
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(settingsDp(10f, scale)),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                SettingsDialogButton(
-                    text = dismissText,
-                    scale = scale,
-                    isDanger = false,
-                    modifier = Modifier.weight(1f),
-                    onClick = onDismiss,
-                )
-                SettingsDialogButton(
-                    text = confirmText,
-                    scale = scale,
-                    isDanger = confirmIsDanger,
-                    holdDurationMillis = confirmHoldDurationMillis,
-                    modifier = Modifier.weight(1f),
-                    onClick = onConfirm,
-                )
-            }
-        }
+@Composable
+internal fun NokiDialogActions(
+    dismissText: String,
+    confirmText: String,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+    danger: Boolean = false,
+    holdDurationMillis: Int = 0,
+    enabled: Boolean = true,
+    loading: Boolean = false,
+    dismissEnabled: Boolean = true,
+) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        SettingsDialogButton(dismissText, 1f, isDanger = false,
+            modifier = Modifier.weight(1f), enabled = dismissEnabled, onClick = onDismiss)
+        SettingsDialogButton(confirmText, 1f, isDanger = danger, primary = !danger,
+            holdDurationMillis = holdDurationMillis, modifier = Modifier.weight(1f),
+            enabled = enabled && !loading, showProgress = loading, onClick = onConfirm)
     }
 }
 
@@ -246,96 +117,19 @@ internal fun SettingsCompactInputDialog(
     placeholder: String,
     dismissText: String,
     confirmText: String,
-    scale: Float,
-    backdrop: PrismalGlassLayer?,
-    liveGlassEnabled: Boolean,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
-    modifier: Modifier = Modifier,
-    maxLength: Int = 64,
     error: String? = null,
     isLoading: Boolean = false,
-    extraContent: (@Composable () -> Unit)? = null,
 ) {
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.28f))
-            .imePadding()
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onDismiss,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        val shape = RoundedCornerShape(settingsDp(20f, scale))
-        Column(
-            modifier = Modifier
-                .width(settingsDp(330f, scale))
-                .settingsDialogGlassSurface(
-                    shape = shape,
-                    scale = scale,
-                    backdrop = backdrop,
-                    liveGlassEnabled = liveGlassEnabled,
-                    showBorder = false,
-                )
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
-                )
-                .padding(settingsDp(20f, scale)),
-            verticalArrangement = Arrangement.spacedBy(settingsDp(18f, scale)),
-        ) {
-            SettingsCompactInputField(
-                value = value,
-                onValueChange = onValueChange,
-                placeholder = placeholder,
-                scale = scale,
-                enabled = !isLoading,
-                maxLength = maxLength,
-            )
-
-            error?.takeIf { it.isNotBlank() }?.let { message ->
-                SettingsText(
-                    text = message,
-                    fontSize = 12f,
-                    lineHeight = 15f,
-                    letterSpacing = 0.12f,
-                    color = SettingsError,
-                    scale = scale,
-                    modifier = Modifier.fillMaxWidth(),
-                    maxLines = 2,
-                )
-            }
-
-            extraContent?.invoke()
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(settingsDp(10f, scale)),
-            ) {
-                SettingsDialogButton(
-                    text = dismissText,
-                    scale = scale,
-                    isDanger = false,
-                    enabled = !isLoading,
-                    modifier = Modifier.weight(1f),
-                    textColor = SettingsTextSecondary,
-                    onClick = onDismiss,
-                )
-                SettingsDialogButton(
-                    text = confirmText,
-                    scale = scale,
-                    isDanger = false,
-                    enabled = !isLoading,
-                    showProgress = isLoading,
-                    modifier = Modifier.weight(1f),
-                    onClick = onConfirm,
-                )
-            }
-        }
+    NokiDialog(placeholder, onDismiss) {
+        SettingsCompactInputField(
+            value = value, onValueChange = onValueChange, placeholder = placeholder,
+            scale = 1f, enabled = !isLoading,
+        )
+        if (!error.isNullOrBlank()) Text(error, color = NokiError, fontSize = 13.sp)
+        NokiDialogActions(dismissText, confirmText, onDismiss, onConfirm,
+            loading = isLoading, dismissEnabled = !isLoading)
     }
 }
 
@@ -346,7 +140,7 @@ internal fun SettingsCompactInputField(
     placeholder: String,
     scale: Float,
     modifier: Modifier = Modifier,
-    backgroundColor: Color = SettingsBgSoft,
+    backgroundColor: Color = nokiPanelColor(SettingsBgSoft),
     enabled: Boolean = true,
     maxLength: Int = 64,
 ) {
@@ -361,11 +155,11 @@ internal fun SettingsCompactInputField(
             fontSize = (14f * scale).sp,
             platformStyle = PlatformTextStyle(includeFontPadding = false),
         ),
-        cursorBrush = SolidColor(NokiAccentStrong),
+        cursorBrush = SolidColor(NokiAccentPrimary),
         modifier = modifier
             .fillMaxWidth()
-            .height(settingsDp(48f, scale))
-            .clip(RoundedCornerShape(settingsDp(12f, scale)))
+            .heightIn(min = NokiUiKitPolicy.fieldHeight)
+            .clip(NokiUiKitPolicy.fieldShape)
             .background(backgroundColor)
             .padding(
                 horizontal = settingsDp(14f, scale),
@@ -398,9 +192,10 @@ internal fun SettingsDialogButton(
     enabled: Boolean = true,
     showProgress: Boolean = false,
     holdDurationMillis: Int = 0,
+    primary: Boolean = false,
+    shape: RoundedCornerShape = NokiUiKitPolicy.actionShape,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(settingsDp(12f, scale))
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val holdProgress = remember { Animatable(0f) }
@@ -414,44 +209,54 @@ internal fun SettingsDialogButton(
         ),
         label = "SettingsDialogButtonScale",
     )
-    val background = if (isDanger) SettingsError.copy(alpha = 0.16f) else SettingsBgSoft
-    val border = if (isDanger) SettingsError.copy(alpha = 0.45f) else SettingsStroke.copy(alpha = 0.8f)
-    val resolvedTextColor = textColor ?: if (isDanger) SettingsError else SettingsTextPrimary
+    val active = enabled || showProgress
+    val fill = nokiActionFill(primary, active, isDanger)
+    val background = if (!primary && !isDanger && active) nokiPanelColor(fill) else fill
+    val border = if (isDanger && active) NokiError.copy(alpha = .45f) else NokiGlassStroke
+    val resolvedTextColor = if (active && textColor != null) textColor else nokiActionText(primary, active, isDanger)
     val isHoldAction = holdDurationMillis > 0
-    val interactionModifier = if (holdDurationMillis > 0) {
-        Modifier.pointerInput(enabled, holdDurationMillis) {
-            if (!enabled) return@pointerInput
-            detectTapGestures(
-                onPress = {
-                    holding = true
-                    holdProgress.snapTo(0f)
-                    var completed = false
-                    coroutineScope {
-                        val completion = launch {
-                            holdProgress.animateTo(
-                                targetValue = 1f,
-                                animationSpec = tween(
-                                    durationMillis = holdDurationMillis,
-                                    easing = LinearEasing,
-                                ),
-                            )
-                            completed = true
-                            currentOnClick()
-                        }
-                        tryAwaitRelease()
-                        completion.cancel()
+    val interactionModifier = if (isHoldAction) {
+        // A remote must hold the centre key for the same duration as a touch.
+        LaunchedEffect(holding, enabled, holdDurationMillis) {
+            if (holding && enabled) {
+                holdProgress.snapTo(0f)
+                coroutineScope {
+                    val progress = launch {
+                        holdProgress.animateTo(1f, tween(holdDurationMillis, easing = LinearEasing))
                     }
-                    holding = false
-                    if (completed) {
-                        holdProgress.snapTo(0f)
-                    } else {
-                        holdProgress.animateTo(0f, tween(durationMillis = 180))
-                    }
-                },
-            )
+                    delay(holdDurationMillis.toLong())
+                    progress.cancel()
+                    currentOnClick()
+                }
+            } else {
+                holdProgress.animateTo(0f, tween(180))
+            }
         }
+        Modifier.nokiFocus(shape)
+            .semantics(mergeDescendants = true) { role = Role.Button }
+            .onFocusChanged { if (!it.hasFocus) holding = false }
+            .onPreviewKeyEvent { event ->
+                val key = event.nativeKeyEvent
+                if (!enabled) return@onPreviewKeyEvent false
+                when (key.keyCode) {
+                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
+                    KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_SPACE -> Unit
+                    else -> return@onPreviewKeyEvent false
+                }
+                if (key.action == KeyEvent.ACTION_DOWN && key.repeatCount == 0) holding = true
+                if (key.action == KeyEvent.ACTION_UP) holding = false
+                true
+            }
+            .focusable(enabled)
+            .pointerInput(enabled, holdDurationMillis) {
+                if (!enabled) return@pointerInput
+                detectTapGestures(onPress = {
+                    holding = true
+                    try { tryAwaitRelease() } finally { holding = false }
+                })
+            }
     } else {
-        Modifier.clickable(
+        Modifier.nokiFocus(shape).clickable(
             enabled = enabled,
             interactionSource = interactionSource,
             indication = null,
@@ -460,18 +265,14 @@ internal fun SettingsDialogButton(
     }
     Box(
         modifier = modifier
-            .height(settingsDp(46f, scale))
+            .height(settingsDp(50f, scale).coerceIn(48.dp, 62.dp))
             .graphicsLayer {
                 scaleX = buttonScale
                 scaleY = buttonScale
-                alpha = if (enabled || showProgress) 1f else 0.5f
             }
             .clip(shape)
-            .background(
-                if (!isHoldAction && (pressed || holding)) background.copy(alpha = 0.9f) else background,
-                shape,
-            )
-            .border(BorderStroke(1.dp, border), shape)
+            .nokiActionBackground(background, shape, alpha = if (!isHoldAction && (pressed || holding)) .9f else 1f)
+            .then(if (primary && !isDanger) Modifier else Modifier.border(BorderStroke(1.dp, border), shape))
             .then(interactionModifier),
         contentAlignment = Alignment.Center,
     ) {

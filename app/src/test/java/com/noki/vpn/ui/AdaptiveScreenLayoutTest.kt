@@ -1,6 +1,10 @@
 package com.noki.vpn.ui
 
-import androidx.compose.ui.test.performTouchInput
+import com.noki.vpn.data.AppFilterMode
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.longClick
 
 import androidx.activity.ComponentActivity
@@ -9,6 +13,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -19,6 +24,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasText
@@ -47,15 +53,19 @@ import com.styropyr0.prismal.sources.rememberPrismalGlassLayer
 import com.noki.vpn.AppUiState
 import com.noki.vpn.AppDestination
 import com.noki.vpn.AuthStep
+import com.noki.vpn.DevicePairingReview
 import com.noki.vpn.MainViewModel
 import com.noki.vpn.applyAndPersist
 import com.noki.vpn.applyBackendSyncResult
 import com.noki.vpn.withFreeTrafficLimitNotice
 import com.noki.vpn.data.AppLanguage
 import com.noki.vpn.data.DeviceSession
+import com.noki.vpn.data.GlassMode
+import com.noki.vpn.data.InstallOnboardingStep
 import com.noki.vpn.data.PersonalizationSettings
 import com.noki.vpn.data.ServerSelectionMode
 import com.noki.vpn.data.SettingsRepository
+import com.noki.vpn.data.VpnConnectionState
 import com.noki.vpn.vpn.AppVpnServiceCommandTest.InMemoryAndroidKeyStore
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
@@ -89,6 +99,45 @@ import org.robolectric.annotation.GraphicsMode
 class AdaptiveScreenLayoutTest {
     @get:Rule val compose = createEmptyComposeRule()
     private lateinit var activity: ComponentActivity
+
+    @Test
+    fun profileFooterRequestsLogoutAndDoesNotDeleteAccount() {
+        var requests = 0
+        renderProfile(logout = { requests++ }).use {
+            compose.onNodeWithText("Удалить аккаунт").assertDoesNotExist()
+            val logout = compose.onNodeWithText("Выйти из аккаунта").performScrollTo().assertIsDisplayed()
+            val button = logout.fetchSemanticsNode()
+            val menu = compose.onNodeWithText("Пароль и почта").fetchSemanticsNode().boundsInRoot
+            assertEquals(androidx.compose.ui.semantics.Role.Button,
+                button.config[androidx.compose.ui.semantics.SemanticsProperties.Role])
+            assertTrue(button.boundsInRoot.top > menu.bottom)
+            logout.performClick()
+            assertEquals(1, requests)
+        }
+    }
+
+    @Test
+    fun currentPhoneCanRenameWithoutRemovalOrRoleActions() {
+        val state = russianState().copy(
+            devices = listOf(DeviceSession("current", "Pixel 9", "Android", true, true)),
+            dialog = com.noki.vpn.AppDialog.RenameDevice("current"),
+        )
+        val model = layoutViewModel()
+        render {
+            DevicesScreen(state, model, showBackground = false, liveGlassEnabled = false,
+                sharedBackdrop = rememberPrismalGlassLayer())
+        }.use {
+            compose.onNodeWithText("Дать полный доступ").assertDoesNotExist()
+            compose.onNodeWithText("Удалить устройство").assertDoesNotExist()
+            compose.onNodeWithText("Переименовать").performClick()
+            compose.onNodeWithText("Название устройства").assertIsDisplayed()
+            compose.onNodeWithText("Имя").assertIsDisplayed()
+            compose.onNodeWithText("В доп. устройства").assertDoesNotExist()
+            compose.onNode(hasText("Pixel 9") and hasSetTextAction()).performTextReplacement("   ")
+            compose.onNodeWithText("Сохранить").assertIsNotEnabled()
+            compose.onNodeWithText("Отмена").assertIsDisplayed()
+        }
+    }
 
     @Test
     fun mandatoryUpdateAllowsLoginAfterLogoutAndReturnsAfterAuthentication() {
@@ -194,7 +243,7 @@ class AdaptiveScreenLayoutTest {
 
     @Test
     @Config(qualifiers = "w412dp-h915dp-420dpi")
-    fun plusCardUsesTheSpaceAboveAndShowsAllFeaturesAndItsFullFooter() {
+    fun plusCardShowsFeaturesWithoutTheServerHeadline() {
         val viewModel = layoutViewModel()
         val footer = "Для одного человека и нескольких личных устройств"
         val features = listOf("без ограничений трафика", "скорость до 150 Мбит/с", "3 устройства", "приватный DNS",
@@ -206,17 +255,46 @@ class AdaptiveScreenLayoutTest {
                 showBackground = false, onCheckoutVisibilityChanged = {})
         }.use {
             val root = compose.onRoot().fetchSemanticsNode().boundsInRoot
-            val title = compose.onNodeWithText("Plus").fetchSemanticsNode().boundsInRoot
-            assertTrue("The card must use the empty space above it", title.top < root.height * 0.15f)
+            val title = compose.onNodeWithText("PLUS").fetchSemanticsNode().boundsInRoot
+            val header = compose.onNodeWithText("Тарифы").fetchSemanticsNode().boundsInRoot
+            assertTrue("The plan must follow its header and period selector", title.top > header.bottom && title.top < root.height * 0.23f)
             features.forEach { compose.onNodeWithText(it).assertIsDisplayed() }
-            val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
-            compose.onNodeWithText(footer).assertIsDisplayed().performSemanticsAction(
-                androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(layouts) }
-            val layout = layouts.single()
-            assertFalse(layout.hasVisualOverflow)
-            assertEquals(footer.length, layout.getLineEnd(layout.lineCount - 1, visibleEnd = true))
+            compose.onNodeWithText(footer).assertDoesNotExist()
             compose.onNodeWithText("Подключить").assertIsDisplayed()
             saveImage("plus-card-full")
+        }
+    }
+
+    @Test
+    fun freeSettingsOpenTheSameStatsWithoutAnUpgradePrompt() {
+        val viewModel = layoutViewModel()
+        val free = russianState().let { it.copy(userProfile = it.userProfile.copy(
+            selectedPlanTier = "free", selectedPlanCodeRaw = "free")) }
+        var opened = false
+        render {
+            SettingsScreen(free, viewModel, rememberPrismalGlassLayer(), liveGlassEnabled = false,
+                showBackground = false, showBottomNavigation = false, onStatsClicked = { opened = true })
+        }.use {
+            compose.onNodeWithText("Перейти на Plus").assertDoesNotExist()
+            compose.onNodeWithText("За 30 дней").assertIsDisplayed().performClick()
+            assertTrue(opened)
+        }
+    }
+
+    @Test
+    fun quickSettingsRespectMultiHopAvailability() {
+        val viewModel = layoutViewModel()
+        val normal = russianState().let { it.copy(userProfile = it.userProfile.copy(selectedPlanTier = "plus")) }
+        val ru = normal.copy(advancedSettings = normal.advancedSettings.copy(ruRelayEnabled = true))
+        val free = normal.copy(userProfile = normal.userProfile.copy(selectedPlanTier = "free"))
+        render { ConnectionSettingsSheet(normal, viewModel) {} }.use {
+            compose.onNodeWithText("MultiHop").assertIsEnabled()
+        }
+        render { ConnectionSettingsSheet(ru, viewModel) {} }.use {
+            compose.onNodeWithText("MultiHop").assertIsNotEnabled()
+        }
+        render { ConnectionSettingsSheet(free, viewModel) {} }.use {
+            compose.onNodeWithText("MultiHop").assertDoesNotExist()
         }
     }
 
@@ -267,7 +345,7 @@ class AdaptiveScreenLayoutTest {
         val viewModel = layoutViewModel()
         val runtime = org.robolectric.util.ReflectionHelpers.getField<com.noki.vpn.AppUiRuntime>(viewModel, "runtime")
         val connected = russianState().copy(
-            isAuthenticated = true, isReady = true, installOnboardingStep = com.noki.vpn.data.InstallOnboardingStep.COMPLETE,
+            isAuthenticated = true, isReady = true, installOnboardingStep = InstallOnboardingStep.COMPLETE,
             screenStack = listOf(AppDestination.HOME),
             connectionState = com.noki.vpn.data.VpnConnectionState.CONNECTED, connectedAtMillis = 123L,
         )
@@ -377,7 +455,7 @@ class AdaptiveScreenLayoutTest {
     @Test
     @Config(qualifiers = "w360dp-h800dp-xxhdpi")
     fun avatarGalleryLabelFitsItsMenu() = render {
-        PersonalizationAvatarMenu(AppLanguage.RU, null, false, true, {}, {}, Modifier)
+        PersonalizationAvatarMenu(AppLanguage.RU, true, {}, {})
     }.use {
         val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
         compose.onNodeWithText("Выбрать из галереи", useUnmergedTree = true)
@@ -396,9 +474,20 @@ class AdaptiveScreenLayoutTest {
         val today = compose.onNodeWithText("Сегодня").fetchSemanticsNode().boundsInRoot
         val year = compose.onNodeWithText("Год").fetchSemanticsNode().boundsInRoot
         assertEquals(root.center.x, (today.left + year.right) / 2f, 12f)
-        compose.onNodeWithContentDescription("Пн: 0 МБ").performClick()
-        compose.onNodeWithText("Пн\n0 МБ").assertIsDisplayed()
-        Unit
+        val monday = compose.onNodeWithContentDescription("Пн: 0 МБ")
+        monday.performClick().assertIsSelected()
+        compose.onNode(hasText("Пн") and hasText("0 МБ")).assertIsDisplayed()
+        monday.performClick().assertIsNotSelected()
+        for ((tab, title, first) in listOf(
+            Triple("Год", "Трафик за год", "Янв"),
+            Triple("Месяц", "Трафик за месяц", "1"),
+            Triple("Сегодня", "Трафик за сегодня", "Загрузка"),
+            Triple("Неделя", "Трафик за неделю", "Пн"),
+        )) {
+            compose.onNodeWithText(tab).performClick()
+            compose.onNodeWithText(title).assertIsDisplayed()
+            compose.onNodeWithContentDescription("$first: 0 МБ").assertIsNotSelected()
+        }
     }
 
     @Test
@@ -517,13 +606,14 @@ class AdaptiveScreenLayoutTest {
 
     @Test
     fun securityAboutSheetShowsCurrentVersionAndLinks() = render {
-        SecurityAboutSheet(AppLanguage.RU, nokiAdaptiveMetrics(512.dp), {})
+        SecurityAboutSheet(AppLanguage.RU, {})
     }.use {
-        compose.onNodeWithText("версия ${com.noki.vpn.BuildConfig.VERSION_NAME}").assertIsDisplayed()
+        compose.onNodeWithText("О приложении").assertIsDisplayed()
+        compose.onNodeWithText("Версия ${com.noki.vpn.BuildConfig.VERSION_NAME}").assertIsDisplayed()
         compose.onNodeWithText("Условия использования").assertIsDisplayed()
         compose.onNodeWithText("Политика конфиденциальности").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Telegram").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Сайт Noki").assertIsDisplayed()
+        compose.onNodeWithText("Telegram").assertIsDisplayed()
+        compose.onNodeWithText("Сайт Noki").assertIsDisplayed()
         compose.onNode(androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(
             androidx.compose.ui.semantics.SemanticsActions.Expand,
         )).assertDoesNotExist()
@@ -546,9 +636,13 @@ class AdaptiveScreenLayoutTest {
                     liveGlassEnabled = false, showBackground = false, showBottomNavigation = false)
             }.use {
                 compose.onNodeWithText("RU-реле → Нидерланды1").assertIsDisplayed()
-                compose.onNodeWithText("Auto").assertIsDisplayed()
-                compose.onNodeWithText("WireGuard · RU-реле").assertDoesNotExist()
                 saveImage("home-ru-route-${glass.name.lowercase()}")
+                compose.onNodeWithText("Настройки соединения").performClick()
+                compose.onNodeWithText("Auto").assertIsDisplayed()
+                compose.onNodeWithText("Готово").assertDoesNotExist()
+                compose.onNodeWithText("WireGuard · RU-реле").assertDoesNotExist()
+                compose.onNodeWithContentDescription("Закрыть").performClick()
+                compose.onNodeWithText("Маршрутизация").assertDoesNotExist()
             }
         }
     }
@@ -557,7 +651,11 @@ class AdaptiveScreenLayoutTest {
     fun tallHomeKeepsControlsAboveNavigation() = renderHome().use {
         val status = compose.onNodeWithText("Не подключено").fetchSemanticsNode().boundsInRoot
         val root = compose.onRoot().fetchSemanticsNode().boundsInRoot
+        val power = compose.onNodeWithContentDescription("Подключить VPN").fetchSemanticsNode().boundsInRoot
+        assertEquals(power.width, status.width, 2f)
+        assertEquals(root.center.x, (power.right + status.left) / 2f, 2f)
         assertTrue("Connection controls must stay near the bottom navigation", status.center.y > root.height * 0.8f)
+        assertSimplePanel(status.left, power.center.y)
         saveImage("home-wide")
     }
 
@@ -590,7 +688,7 @@ class AdaptiveScreenLayoutTest {
             compose.onNodeWithText("Поддержка").assertIsDisplayed()
             compose.onNodeWithText("Давайте поможем").assertDoesNotExist()
             compose.onNodeWithText("Напишите прямо здесь. История — в вашем аккаунте.").assertDoesNotExist()
-            assertEquals(3, compose.onAllNodes(hasClickAction()).fetchSemanticsNodes().size)
+            assertEquals(4, compose.onAllNodes(hasClickAction()).fetchSemanticsNodes().size)
             val first = compose.onNodeWithText("Онлайн-чат").fetchSemanticsNode().boundsInRoot
             val last = compose.onNodeWithText("noki_support@ykino.tech").fetchSemanticsNode().boundsInRoot
             val screen = compose.onRoot().fetchSemanticsNode().boundsInRoot
@@ -657,7 +755,7 @@ class AdaptiveScreenLayoutTest {
     @Config(qualifiers = "w412dp-h915dp-420dpi", shadows = [com.noki.vpn.SupportFileProviderFixture::class])
     @OptIn(coil3.annotation.DelicateCoilApi::class)
     fun supportChatDisplaysMediaAndFilesAndAllowsSendingWithoutCaption() {
-        var picked = false
+        val picks = mutableListOf<Boolean>()
         var sent = false
         var removed = false
         var opened: Long? = null
@@ -686,7 +784,7 @@ class AdaptiveScreenLayoutTest {
                 hasLoaded = true, messages = messages, attachmentFiles = mapOf(10L to image.path),
                 pendingAttachments = listOf(com.noki.vpn.data.SupportAttachmentDraft(image.path, "diagnostic.txt", "text/plain", 0)))),
                 rememberPrismalGlassLayer(), liveGlassEnabled = false, showBackground = false,
-                onPickAttachment = { picked = true }, onRemoveAttachment = { removed = true }, onSendMessage = { sent = true },
+                onPickAttachment = { picks.add(it) }, onRemoveAttachment = { removed = true }, onSendMessage = { sent = true },
                 onOpenAttachment = { opened = it.id }, onSaveAttachment = { saved = it.id })
         }.use {
             compose.onNodeWithText("instructions.pdf").assertIsDisplayed()
@@ -696,7 +794,17 @@ class AdaptiveScreenLayoutTest {
             assertEquals(11L, saved)
             compose.onAllNodesWithText("Открыть")[0].performClick()
             assertEquals(11L, opened)
-            compose.onNodeWithContentDescription("Прикрепить медиа или файл").performClick(); assertTrue(picked)
+            val attach = compose.onNodeWithContentDescription("Прикрепить медиа или файл")
+            attach.performClick()
+            compose.onNodeWithText("Фото и видео").assertIsDisplayed()
+            saveImage("support-attachment-chooser")
+            compose.onNodeWithContentDescription("Закрыть").performClick()
+            assertTrue(picks.isEmpty())
+            attach.performClick()
+            compose.onNodeWithText("Фото и видео").performClick()
+            attach.performClick()
+            compose.onNodeWithText("Файлы").performClick()
+            assertEquals(listOf(true, false), picks)
             compose.onNodeWithContentDescription("Отправить сообщение").performClick(); assertTrue(sent)
             compose.onNodeWithContentDescription("Убрать вложение").performClick(); assertTrue(removed)
             saveImage("support-chat-media-phone")
@@ -730,17 +838,14 @@ class AdaptiveScreenLayoutTest {
             AdvancedSettingsScreen(state.copy(advancedSettings = rules), viewModel, rememberPrismalGlassLayer(),
                 liveGlassEnabled = false, showBackground = false)
         }.use {
-            compose.onNodeWithText("домен всегда без VPN").performScrollTo().assertIsDisplayed()
-            compose.onNodeWithText("1").assertIsDisplayed()
+            compose.onNodeWithText("1 домен").performScrollTo().assertIsDisplayed()
             saveImage("advanced-rule-count-phone")
 
             compose.runOnIdle { rules = defaults.copy(bypassDomains = defaults.bypassDomains + "domain:example.com") }
-            compose.onNodeWithText("домена всегда без VPN").assertIsDisplayed()
-            compose.onNodeWithText("2").assertIsDisplayed()
+            compose.onNodeWithText("2 домена").assertIsDisplayed()
 
             compose.runOnIdle { rules = defaults.copy(bypassDomains = emptyList()) }
-            compose.onNodeWithText("доменов всегда без VPN").assertIsDisplayed()
-            compose.onAllNodesWithText("0").assertCountEquals(2)
+            compose.onAllNodesWithText("0 доменов").assertCountEquals(2)
         }
     }
 
@@ -759,7 +864,7 @@ class AdaptiveScreenLayoutTest {
                     if (tier == "free") compose.onNodeWithText(title).assertDoesNotExist()
                     else compose.onNodeWithText(title).assertExists()
                 }
-                compose.onNodeWithText("Автовыбор протокола").assertExists()
+                compose.onNodeWithText("Протокол").assertExists()
                 compose.onNodeWithText("Kill-switch").assertExists()
                 saveImage("advanced-settings-$tier")
             }
@@ -775,7 +880,7 @@ class AdaptiveScreenLayoutTest {
                 liveGlassEnabled = false, showBackground = false)
         }.use {
             compose.onNodeWithText("MultiHop").assertExists()
-            compose.onNodeWithText("Автовыбор протокола").assertExists()
+            compose.onNodeWithText("Протокол").assertExists()
             compose.onNodeWithText("Автопуть").assertDoesNotExist()
         }
         val ru = normal.copy(advancedSettings = normal.advancedSettings.copy(ruRelayEnabled = true))
@@ -784,7 +889,7 @@ class AdaptiveScreenLayoutTest {
                 liveGlassEnabled = false, showBackground = false)
         }.use {
             compose.onNodeWithText("MultiHop").assertExists()
-            compose.onNodeWithText("Автовыбор протокола").assertDoesNotExist()
+            compose.onNodeWithText("Протокол").assertDoesNotExist()
             compose.onNodeWithText("Автопуть").assertDoesNotExist()
             compose.onNodeWithText("Выбрать сервер реле").assertDoesNotExist()
             compose.onNodeWithText("RU-реле").assertExists()
@@ -807,9 +912,13 @@ class AdaptiveScreenLayoutTest {
             AdvancedSettingsScreen(pair, viewModel, rememberPrismalGlassLayer(),
                 liveGlassEnabled = false, showBackground = false)
         }.use {
-            compose.onNodeWithText("Автовыбор протокола").assertIsDisplayed()
-            compose.onNodeWithText("Сменить").assertIsDisplayed()
+            compose.onNodeWithText("Автовыбор протокола").assertDoesNotExist()
+            val protocol = compose.onNode(hasText("Протокол") and hasClickAction())
+            protocol.assertIsDisplayed()
             saveImage("multihop-manual-protocol")
+            protocol.performClick()
+            compose.onNodeWithText("Выберите протокол").assertIsDisplayed()
+            compose.onNodeWithText("Подобрать автоматически").assertIsDisplayed()
         }
     }
 
@@ -822,17 +931,16 @@ class AdaptiveScreenLayoutTest {
             AdvancedSettingsScreen(state, viewModel, rememberPrismalGlassLayer(),
                 liveGlassEnabled = false, showBackground = false)
         }.use {
-            compose.onNodeWithText("Автовыбор протокола").assertIsDisplayed()
+            compose.onNodeWithText("Протокол").assertIsDisplayed()
             compose.onNodeWithText("Игровой режим").performScrollTo().assertIsDisplayed()
             val gaming = compose.onNodeWithText("Игровой режим").fetchSemanticsNode().boundsInRoot
             val relay = compose.onNodeWithText("RU-реле").fetchSemanticsNode().boundsInRoot
             assertTrue(gaming.top > relay.bottom)
             compose.runOnIdle { state = normal.copy(advancedSettings = normal.advancedSettings.copy(gamingModeEnabled = true)) }
             compose.onNodeWithText("Игровой режим").assertIsDisplayed()
-            compose.onNodeWithText("Автовыбор протокола").assertDoesNotExist()
-            compose.onNodeWithText("Сменить").assertDoesNotExist()
+            compose.onNodeWithText("Протокол").assertDoesNotExist()
             compose.runOnIdle { state = normal }
-            compose.onNodeWithText("Автовыбор протокола").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("Протокол").performScrollTo().assertIsDisplayed()
         }
         renderHome(normal).use {
             compose.onNodeWithText("Игровой режим").assertDoesNotExist()
@@ -960,7 +1068,9 @@ class AdaptiveScreenLayoutTest {
             compose.onNodeWithContentDescription("MultiHop server picker: Входной сервер").assertDoesNotExist()
             compose.onNodeWithContentDescription("Выходной сервер: Выбрать").performScrollTo().performClick()
             compose.onNodeWithContentDescription("Серверы: Латвия").performClick()
-            assertEquals(1, compose.onAllNodesWithText("Нода a").fetchSemanticsNodes().size)
+            // The modal hides the entry row beneath it. The entry must also be absent from the exit list.
+        compose.onNodeWithContentDescription("Входной сервер: Нода a").assertDoesNotExist()
+        compose.onNodeWithText("Нода a").assertDoesNotExist()
             compose.onNodeWithText("Нода b").performClick()
             compose.onNodeWithContentDescription("Входной сервер: Нода a").assertExists()
             compose.onNodeWithContentDescription("Выходной сервер: Нода b").assertExists()
@@ -990,9 +1100,96 @@ class AdaptiveScreenLayoutTest {
         }
     }
 
+    private fun dispatchIme(bottom: Int) = compose.runOnIdle {
+        androidx.core.view.WindowCompat.setDecorFitsSystemWindows(activity.window, false)
+        androidx.core.view.ViewCompat.dispatchApplyWindowInsets(
+            activity.window.decorView,
+            androidx.core.view.WindowInsetsCompat.Builder()
+                .setInsets(androidx.core.view.WindowInsetsCompat.Type.ime(), androidx.core.graphics.Insets.of(0, 0, 0, bottom))
+                .setVisible(androidx.core.view.WindowInsetsCompat.Type.ime(), bottom > 0)
+                .build(),
+        )
+    }
+
+    @Test
+    @Config(qualifiers = "w390dp-h844dp-mdpi")
+    fun recoveryKeepsBackProgressCellsAndActionAboveKeyboard() {
+        val model = layoutViewModel()
+        val runtime = org.robolectric.util.ReflectionHelpers.getField<com.noki.vpn.AppUiRuntime>(model, "runtime")
+        runtime.uiState = russianState().copy(passwordRecoveryForm = com.noki.vpn.PasswordRecoveryFormState(
+            email = "test@example.com", codeSent = true, showCodeField = true, codeCooldownSeconds = 28,
+        ))
+        render { PasswordRecoveryScreen(model.uiState, model, false) }.use {
+            checkEmailCodeForm("test@example.com", "Шаг 2 из 3", "Далее")
+            assertEquals("034178", model.uiState.passwordRecoveryForm.verificationCode)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w390dp-h844dp-mdpi")
+    fun registrationUsesTheSameEmailCodeFormAboveKeyboard() {
+        val model = layoutViewModel()
+        val runtime = org.robolectric.util.ReflectionHelpers.getField<com.noki.vpn.AppUiRuntime>(model, "runtime")
+        runtime.uiState = russianState().copy(
+            authStep = AuthStep.REGISTRATION_CODE,
+            registrationForm = com.noki.vpn.RegistrationFormState(
+                email = "register@example.com", codeSent = true, codeCooldownSeconds = 28,
+            ),
+        )
+        render { RegistrationScreen(model.uiState, model, false) }.use {
+            checkEmailCodeForm("register@example.com", "Шаг 2 из 4", "Продолжить")
+            assertEquals("034178", model.uiState.registrationForm.verificationCode)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w390dp-h844dp-mdpi")
+    fun accountUsesTheSameCodeFormForCurrentNewAndFirstEmail() {
+        val model = layoutViewModel()
+        val runtime = org.robolectric.util.ReflectionHelpers.getField<com.noki.vpn.AppUiRuntime>(model, "runtime")
+        fun checkEmail(email: String, hasEmail: Boolean, current: Boolean, progress: String, submit: String) {
+            val state = russianState()
+            val action = com.noki.vpn.AccountSecurityActionState.Email(
+                email = email, verifyingCurrentEmail = current, codeSent = true, cooldownSeconds = 28,
+            )
+            runtime.uiState = state.copy(
+                userProfile = state.userProfile.copy(hasRealEmail = hasEmail),
+                accountSecurityState = com.noki.vpn.AccountSecurityUiState(action),
+            )
+            render { AccountCredentialChangeScreen(model.uiState, model, false) }.use {
+                checkEmailCodeForm(email, progress, submit)
+                val updated = model.uiState.accountSecurityState.action as com.noki.vpn.AccountSecurityActionState.Email
+                assertEquals("034178", updated.verificationCode)
+            }
+        }
+        checkEmail("current@example.com", true, true, "Шаг 2 из 4", "Далее")
+        checkEmail("new@example.com", true, false, "Шаг 4 из 4", "Сменить e-mail")
+        checkEmail("first@example.com", false, false, "Шаг 2 из 2", "Привязать e-mail")
+    }
+
+    private fun checkEmailCodeForm(email: String, progress: String, submit: String) {
+        val root = compose.onRoot().fetchSemanticsNode().boundsInRoot
+        dispatchIme(300)
+        val cells = compose.onNode(hasSetTextAction()).assertIsDisplayed()
+        val back = compose.onNodeWithContentDescription("Назад").assertIsDisplayed().fetchSemanticsNode()
+        val field = cells.fetchSemanticsNode().boundsInRoot
+        compose.onNodeWithText(progress).assertIsDisplayed()
+        compose.onNodeWithText("Код подтверждения").assertIsDisplayed()
+        compose.onNodeWithText("Введите код, который мы отправили на\n$email").assertIsDisplayed()
+        val resend = compose.onNodeWithText("Отправить повторно через 28 с").assertIsDisplayed().assertIsNotEnabled()
+        val next = compose.onNodeWithText(submit).assertIsDisplayed().assertIsNotEnabled()
+        assertTrue(back.boundsInRoot.bottom < field.top)
+        assertTrue(field.bottom <= resend.fetchSemanticsNode().boundsInRoot.top)
+        assertTrue(next.fetchSemanticsNode().boundsInRoot.bottom <= root.bottom - 300)
+        cells.performTextReplacement("5372")
+        next.assertIsNotEnabled()
+        cells.performTextReplacement("03 41-78")
+        next.assertIsEnabled()
+    }
+
     @Test
     @Config(qualifiers = "w412dp-h800dp-xxhdpi")
-    fun loginMovesFieldsAndActionsTogetherAboveKeyboard() {
+    fun loginKeepsFieldsAndBothActionsAboveKeyboard() {
         val viewModel = layoutViewModel()
         render {
             LoginScreen(russianState().copy(authStep = AuthStep.EMAIL_LOGIN), viewModel, false, {}, {}, {}, {})
@@ -1003,27 +1200,64 @@ class AdaptiveScreenLayoutTest {
             val actionBefore = action.fetchSemanticsNode().boundsInRoot
             val root = compose.onRoot().fetchSemanticsNode().boundsInRoot
             val imeHeight = 900
-            fun dispatchIme(bottom: Int) = compose.runOnIdle {
-                androidx.core.view.WindowCompat.setDecorFitsSystemWindows(activity.window, false)
-                androidx.core.view.ViewCompat.dispatchApplyWindowInsets(
-                    activity.window.decorView,
-                    androidx.core.view.WindowInsetsCompat.Builder()
-                        .setInsets(androidx.core.view.WindowInsetsCompat.Type.ime(), androidx.core.graphics.Insets.of(0, 0, 0, bottom))
-                        .setVisible(androidx.core.view.WindowInsetsCompat.Type.ime(), bottom > 0)
-                        .build(),
-                )
-            }
             dispatchIme(imeHeight)
             compose.waitForIdle()
             val emailAfter = email.fetchSemanticsNode().boundsInRoot
             val actionAfter = action.fetchSemanticsNode().boundsInRoot
-            assertTrue("The whole form must rise", emailAfter.top < emailBefore.top)
-            assertEquals(emailBefore.top - emailAfter.top, actionBefore.top - actionAfter.top, 1f)
+            val back = compose.onNodeWithText("Назад").assertIsDisplayed().fetchSemanticsNode()
+            assertTrue(back.boundsInRoot.top >= actionAfter.bottom)
+            assertTrue(back.boundsInRoot.bottom <= root.bottom - imeHeight)
+            assertTrue(actionAfter.top < actionBefore.top && emailAfter.bottom < actionAfter.top)
             assertTrue("Login action must clear the keyboard", actionAfter.bottom < root.bottom - imeHeight)
             saveImage("login-keyboard")
             dispatchIme(0)
             compose.waitForIdle()
             assertEquals(emailBefore.top, email.fetchSemanticsNode().boundsInRoot.top, 1f)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h917dp-xxhdpi")
+    fun welcomeUsesOriginalButtonBounds() {
+        val viewModel = layoutViewModel()
+        render {
+            LoginScreen(russianState().copy(authStep = AuthStep.WELCOME), viewModel, false, {}, {}, {}, {})
+        }.use {
+            val density = activity.resources.displayMetrics.density
+            fun bounds(text: String) = compose.onNode(hasText(text) and hasClickAction())
+                .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val signIn = bounds("Войти")
+            val create = bounds("Создать аккаунт")
+            val telegram = bounds("Войти с Telegram")
+            val google = bounds("Войти с Google")
+            assertEquals(370f * density, signIn.width, 1f)
+            assertEquals(60f * density, signIn.height, 1f)
+            assertEquals(45f * density, create.height, 1f)
+            assertEquals(15f * density, create.top - signIn.bottom, 1f)
+            assertEquals(30f * density, telegram.top - create.bottom, 1f)
+            assertEquals(180f * density, telegram.width, 1f)
+            assertEquals(55f * density, telegram.height, 1f)
+            assertEquals(telegram.width, google.width, 1f)
+            assertEquals(telegram.top, google.top, 1f)
+            assertTrue(bounds("Поддержка").bottom < signIn.top)
+        }
+    }
+
+    @Test
+    fun routingExposesOneSelectableTargetPerOption() {
+        var mode by androidx.compose.runtime.mutableStateOf(AppFilterMode.ONLY_SELECTED)
+        render {
+            AdvancedFilterCard(mode, AppLanguage.RU, 3, null, { mode = it }, {})
+        }.use {
+            val all = compose.onNodeWithText("Все приложения")
+            val selected = compose.onNodeWithText("Только отмеченные")
+            assertEquals(androidx.compose.ui.semantics.Role.RadioButton,
+                all.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Role])
+            selected.assertIsSelected()
+            all.assertIsNotSelected().performClick()
+            all.assertIsSelected()
+            selected.assertIsNotSelected()
+            compose.onNodeWithText("Выбрано 3").assertIsDisplayed()
         }
     }
 
@@ -1035,7 +1269,8 @@ class AdaptiveScreenLayoutTest {
                 showBackground = false, showBottomNavigation = false)
         }.use {
             val row = compose.onNode(hasText("Устройства") and hasClickAction()).fetchSemanticsNode().boundsInRoot
-            assertTrue("Settings row must keep its design aspect ratio", row.height / row.width > 0.21f)
+            assertEquals(76f * 1.12f * activity.resources.displayMetrics.density, row.height, 1f)
+            assertSimplePanel(row.left, row.center.y)
             saveImage("settings-wide")
         }
     }
@@ -1049,7 +1284,7 @@ class AdaptiveScreenLayoutTest {
                 showBackground = false, showBottomNavigation = false)
         }.use {
             val row = compose.onNode(hasText("Устройства") and hasClickAction()).fetchSemanticsNode().boundsInRoot
-            assertEquals(80f * activity.resources.displayMetrics.density, row.height, 1f)
+            assertEquals(76f * activity.resources.displayMetrics.density, row.height, 1f)
             val textLayouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
             compose.onNodeWithText("Устройства", useUnmergedTree = true)
                 .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(textLayouts) }
@@ -1129,7 +1364,7 @@ class AdaptiveScreenLayoutTest {
     private fun checkRules(mode: SiteRulesMode, image: String) {
         val viewModel = layoutViewModel()
         render { SiteRulesScreen(russianState(), viewModel, mode, liveGlassEnabled = false, showBackground = false) }.use {
-            val action = compose.onNode(hasText("Сохранить") and hasClickAction()).fetchSemanticsNode().boundsInRoot
+            val action = compose.onNode(hasText("Добавить домен") and hasClickAction()).fetchSemanticsNode().boundsInRoot
             assertTrue("Rule editor button must scale", action.height > 140f)
             saveImage(image)
         }
@@ -1140,7 +1375,7 @@ class AdaptiveScreenLayoutTest {
         assertTrue("Statistics title must match the shared scale", header.height > 95f)
         val day = compose.onNodeWithText("Пн").fetchSemanticsNode().boundsInRoot
         val metric = compose.onNodeWithText("Онлайн").fetchSemanticsNode().boundsInRoot
-        assertTrue("Chart must follow metrics without an expanding spacer: ${day.top - metric.bottom}px", day.top - metric.bottom < 700f)
+        assertTrue("The chart must precede the metrics", metric.top - day.bottom in 1f..700f)
         saveImage("stats-wide")
     }
 
@@ -1182,7 +1417,7 @@ class AdaptiveScreenLayoutTest {
     fun shortLoginCanScrollToCodeLogin() {
         val viewModel = layoutViewModel()
         render { LoginScreen(russianState().copy(authStep = AuthStep.EMAIL_LOGIN), viewModel, false, {}, {}, {}, {}) }.use {
-            compose.onNodeWithText("Войти по коду").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("Войти по QR-коду или приглашению").performScrollTo().assertIsDisplayed()
             saveImage("login-short")
         }
     }
@@ -1193,7 +1428,7 @@ class AdaptiveScreenLayoutTest {
         compose.onNodeWithText("Пн").performScrollTo().assertIsDisplayed()
         val day = compose.onNodeWithText("Пн").fetchSemanticsNode().boundsInRoot
         val metric = compose.onNodeWithText("Онлайн").fetchSemanticsNode().boundsInRoot
-        assertTrue("Chart needs its full height below the metric grid", day.top - metric.bottom > 200f)
+        assertTrue("Metrics follow the weekly chart", metric.top > day.bottom)
         val root = compose.onRoot().fetchSemanticsNode().boundsInRoot
         assertTrue("Chart must remain above shared navigation", day.bottom < root.bottom - 300f)
         saveImage("stats-short")
@@ -1223,6 +1458,32 @@ class AdaptiveScreenLayoutTest {
         file.delete()
     }
 
+    @Test
+    @Config(qualifiers = "w390dp-h844dp-mdpi")
+    fun pendingPaymentOffersResumeAndStatusWithoutCreatingAnotherOrder() {
+        val plan = com.noki.vpn.data.PlanSummary("plus_monthly", "plus", "Plus", 5, null, "Безлимит", 250, null,
+            features = emptyList())
+        val pending = com.noki.vpn.data.BackendPayment("example", plan.code, "pending", 225, "https://example.com/pay")
+        var resumed = false
+        var checked = false
+        render {
+            PlanCheckoutScreen(
+                plan, "Plus", true, com.noki.vpn.data.BillingCycle.MONTHLY, AppLanguage.RU, {}, null, false,
+                Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                com.noki.vpn.PaymentCheckoutState(payment = pending),
+                onApplyPromo = {}, onClearPromo = {}, onMethodChanged = {}, onPay = { error("Duplicate payment") },
+                onRetryConfig = {}, onCheckStatus = { checked = true }, onReopen = { resumed = true }, onBack = {},
+            )
+        }.use {
+            compose.onNodeWithText("Ожидает оплаты").assertIsDisplayed()
+            compose.onNodeWithText("Оплатить", substring = true).assertDoesNotExist()
+            compose.onNode(hasSetTextAction()).assertDoesNotExist()
+            compose.onNodeWithText("Продолжить платёж на 225 ₽").performScrollTo().performClick()
+            compose.onNodeWithText("Проверить статус").performScrollTo().performClick()
+            assertTrue(resumed && checked)
+        }
+    }
+
     @Test fun checkoutPaymentMethodsAreExclusive() {
         var appliedPromo = ""
         val plan = com.noki.vpn.data.PlanSummary("pro_yearly", "pro", "Pro", 6, 4000.0, "4 ТБ", 5100, 425,
@@ -1234,10 +1495,14 @@ class AdaptiveScreenLayoutTest {
                     com.noki.vpn.data.BackendPaymentMethod(2, "sbp", "СБП", true),
                     com.noki.vpn.data.BackendPaymentMethod(13, "crypto", "Криптовалюта", true))), methodCode = "card")) }
             PlanCheckoutScreen(plan, "Free", false, com.noki.vpn.data.BillingCycle.YEARLY, AppLanguage.RU, {}, null, false,
-                470f / 370f, Modifier.padding(horizontal = 21.dp).width(470.dp).verticalScroll(rememberScrollState()).padding(top = 20.dp, bottom = 24.dp),
-                payment, { appliedPromo = it }, {}, { payment = payment.copy(methodCode = it) }, {}, {}, {}, {})
+                Modifier.padding(horizontal = 21.dp).width(470.dp).verticalScroll(rememberScrollState()).padding(top = 8.dp, bottom = 24.dp),
+                payment, {
+                    appliedPromo = it
+                    payment = payment.copy(promoPlanCode = plan.code,
+                        promo = com.noki.vpn.data.BackendPromo("discount", 20, it, 4080))
+                }, {}, { payment = payment.copy(methodCode = it) }, {}, {}, {}, {}, {})
         }.use {
-            val heading = compose.onNodeWithText("Текущий тариф").fetchSemanticsNode().boundsInRoot
+            val heading = compose.onNodeWithText("Новый тариф").fetchSemanticsNode().boundsInRoot
             assertTrue("Plan transition must be at the top", heading.top < 320f)
             saveImage("checkout-top-wide")
             compose.onNodeWithText("5100 ₽").performScrollTo().assertIsDisplayed()
@@ -1245,13 +1510,16 @@ class AdaptiveScreenLayoutTest {
             compose.onNode(hasSetTextAction()).performScrollTo().performTextInput("NOKI20")
             val input = compose.onNode(hasSetTextAction()).fetchSemanticsNode().boundsInRoot
             val apply = compose.onNodeWithText("Применить").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-            assertEquals("Promo action stays inside the input row", input.center.y, apply.center.y, 4f)
+            assertEquals("Promo action stays aligned with its field", input.center.y, apply.center.y, 4f)
             compose.onNodeWithText("Применить").performClick()
             compose.waitUntil(2000) { appliedPromo == "NOKI20" }
+            compose.onNodeWithText("Применён").assertIsDisplayed()
+            compose.onNodeWithText("−1020 ₽").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("Оплатить 4080 ₽").performScrollTo().assertIsDisplayed()
             saveImage("checkout-promo-wide")
-            compose.onNodeWithText("Карта").performScrollTo().assertIsSelected()
+            compose.onNodeWithText("Банковская карта").performScrollTo().assertIsSelected()
             compose.onNodeWithText("СБП").performScrollTo().performClick().assertIsSelected()
-            compose.onNodeWithText("Карта").assertIsNotSelected()
+            compose.onNodeWithText("Банковская карта").assertIsNotSelected()
             compose.onNodeWithText("Криптовалюта").performScrollTo().performClick().assertIsSelected()
             compose.onNodeWithText("СБП").assertIsNotSelected()
             compose.onNodeWithText("Оплатить", substring = true).performScrollTo().assertIsDisplayed()
@@ -1279,6 +1547,555 @@ class AdaptiveScreenLayoutTest {
         saveImage(imageName)
     }
 
+    @Test
+    fun remoteMustHoldConfirmAndShortPressCancels() {
+        var count = 0
+        render {
+            SettingsDialogButton("Удерживать", scale = 1f, isDanger = true, holdDurationMillis = 1200) { count++ }
+        }.use {
+            val button = compose.onNodeWithText("Удерживать")
+            button.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.RequestFocus)
+            button.assertIsFocused()
+            compose.mainClock.autoAdvance = false
+            fun press(action: Int) = compose.runOnIdle {
+                val key = android.view.KeyEvent(action, android.view.KeyEvent.KEYCODE_DPAD_CENTER)
+                assertTrue(activity.dispatchKeyEvent(key))
+                // Deliver key state to the composition before advancing the paused clock.
+                androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+            }
+            try {
+                press(android.view.KeyEvent.ACTION_DOWN)
+                compose.mainClock.advanceTimeBy(300)
+                press(android.view.KeyEvent.ACTION_UP)
+                compose.mainClock.advanceTimeBy(1600)
+                assertEquals(0, count)
+                press(android.view.KeyEvent.ACTION_DOWN)
+                compose.mainClock.advanceTimeBy(1100)
+                assertEquals(0, count)
+                compose.mainClock.advanceTimeBy(400)
+                press(android.view.KeyEvent.ACTION_UP)
+                assertEquals(1, count)
+            } finally {
+                compose.mainClock.autoAdvance = true
+            }
+        }
+    }
+
+    // The television qualifier alone leaves the test Activity in touch mode.
+    private val remote = object : androidx.compose.ui.input.InputModeManager {
+        override val inputMode = androidx.compose.ui.input.InputMode.Keyboard
+        override fun requestInputMode(inputMode: androidx.compose.ui.input.InputMode) = inputMode == this.inputMode
+    }
+
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-television-mdpi")
+    fun televisionHeaderHasSeparateFocusAndSelectionAndLeavesRoomForHome() {
+        var selected by androidx.compose.runtime.mutableIntStateOf(0)
+        val model = layoutViewModel()
+        render {
+            androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalInputModeManager provides remote) {
+                androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
+                    assertTrue(navigationRail(maxWidth, maxHeight) == null)
+                    Box(Modifier.padding(start = 48.dp, end = 48.dp, top = 80.dp, bottom = 26.dp)) {
+                        HomeScreen(russianState(), model, {}, {}, rememberPrismalGlassLayer(),
+                            liveGlassEnabled = false, showBackground = false, showBottomNavigation = false)
+                    }
+                    HomeBottomNavigation(
+                        modifier = Modifier.align(androidx.compose.ui.Alignment.TopCenter)
+                            .padding(top = 22.dp).size(864.dp, 48.dp),
+                        scale = 1f, backdrop = null, liveGlassEnabled = false,
+                        selectedTabIndex = selected, language = AppLanguage.RU, onTabSelected = { selected = it },
+                    )
+                }
+            }
+        }.use {
+            val root = compose.onRoot().fetchSemanticsNode().boundsInRoot
+            val home = compose.onNodeWithContentDescription("Главная").assertIsSelected()
+            val profile = compose.onNodeWithContentDescription("Профиль")
+            val settings = compose.onNodeWithContentDescription("Настройки")
+            val power = compose.onNodeWithContentDescription("Подключить VPN").assertIsDisplayed()
+                .fetchSemanticsNode().boundsInRoot
+            val first = home.fetchSemanticsNode().boundsInRoot
+            val last = settings.fetchSemanticsNode().boundsInRoot
+            assertTrue(first.right < last.left && last.bottom < power.top)
+            assertEquals(first.center.y, last.center.y, 1f)
+            assertTrue(first.height >= 48f)
+            val quick = compose.onNodeWithText("Настройки соединения").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            assertTrue(quick.right <= root.center.x && quick.top > power.bottom)
+            profile.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.RequestFocus)
+            profile.assertIsFocused().assertIsNotSelected().performClick()
+            profile.assertIsSelected()
+            home.assertIsNotSelected()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h720dp-land-television-mdpi")
+    fun tvKeepsAllConnectionControlsInTheLeftPane() = renderHome().use {
+        val root = compose.onRoot().fetchSemanticsNode().boundsInRoot
+        val control = compose.onNodeWithText("Настройки соединения").assertIsDisplayed()
+            .fetchSemanticsNode().boundsInRoot
+        val status = compose.onNodeWithText("Не подключено").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue(control.right < root.center.x && status.bottom < root.bottom)
+        assertTrue(status.bottom < control.top)
+        saveImage("home-tv")
+    }
+
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-television-mdpi")
+    fun televisionPersonalizationShowsBothColumns() {
+        render {
+            PersonalizationScreen(russianState(), {}, {}, {}, {}, {}, {},
+                rememberPrismalGlassLayer(), liveGlassEnabled = false, showBackground = false)
+        }.use {
+            val root = compose.onRoot().fetchSemanticsNode().boundsInRoot
+            val avatar = compose.onNodeWithContentDescription("Изменить аватарку").assertIsDisplayed()
+                .fetchSemanticsNode().boundsInRoot
+            val glass = compose.onNodeWithText("Full Glass").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            assertTrue(avatar.right < glass.left && avatar.center.x < root.center.x && glass.center.x > root.center.x)
+            assertTrue(glass.bottom < root.bottom && glass.top > root.top)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-television-mdpi")
+    fun televisionProfileShowsBothColumns() = renderProfile().use {
+        val root = compose.onRoot().fetchSemanticsNode().boundsInRoot
+        val traffic = compose.onNodeWithText("Трафик доп. устройств").assertIsDisplayed()
+            .fetchSemanticsNode().boundsInRoot
+        val actions = compose.onNodeWithText("Выйти из аккаунта").assertIsDisplayed()
+            .fetchSemanticsNode().boundsInRoot
+        assertTrue(traffic.right < root.center.x && actions.left > root.center.x)
+        assertTrue(maxOf(traffic.bottom, actions.bottom) < root.bottom - 90f)
+    }
+
+    @Test
+    @Config(qualifiers = "w390dp-h844dp-mdpi")
+    fun neutralButtonRestoresItsOwnFillWhenGlassReturns() {
+        var glass by androidx.compose.runtime.mutableStateOf(true)
+        render {
+            val backdrop = rememberPrismalGlassLayer()
+            androidx.compose.runtime.CompositionLocalProvider(LocalNokiBackdrop provides backdrop.takeIf { glass }) {
+                SecondaryButton("Назад", Modifier.fillMaxWidth()) {}
+            }
+        }.use {
+            for (enabled in listOf(true, false, true)) {
+                compose.runOnIdle { glass = enabled }
+                val bounds = compose.onNode(hasClickAction()).fetchSemanticsNode().boundsInRoot
+                withRenderedBitmap { bitmap ->
+                    val expected = if (enabled) NokiBgSoft else Color(0xFF262626)
+                    assertEquals("Full Glass = $enabled", expected.toArgb(),
+                        bitmap.getPixel((bounds.left + 20).toInt(), bounds.center.y.toInt()))
+                }
+            }
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w390dp-h844dp-mdpi")
+    fun phonePowerButtonHidesTheGlobeInEveryState() = checkPowerFill(tv = false)
+
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-television-mdpi")
+    fun tvPowerButtonHidesTheGlobeInEveryState() = checkPowerFill(tv = true)
+
+    private fun checkPowerFill(tv: Boolean) {
+        var state by androidx.compose.runtime.mutableStateOf(VpnConnectionState.DISCONNECTED)
+        render {
+            Box(Modifier.size(if (tv) 394.dp else 164.dp, if (tv) 56.dp else 81.dp)) {
+                Box(Modifier.fillMaxSize().background(Color.Black))
+                Box(Modifier.fillMaxWidth(.5f).fillMaxSize().background(Color.White))
+                HomePowerButton(Modifier.fillMaxSize(), 1f, state, AppLanguage.RU) {}
+            }
+        }.use {
+            for (value in VpnConnectionState.entries) {
+                compose.runOnIdle { state = value }
+                val expected = when (value) {
+                    VpnConnectionState.DISCONNECTED, VpnConnectionState.FAILED -> Color(0xFF2D2E2D)
+                    VpnConnectionState.CONNECTING, VpnConnectionState.CONNECTED -> Color(0xFF66C4AA)
+                }
+                val bounds = compose.onNode(hasClickAction()).fetchSemanticsNode().boundsInRoot
+                withRenderedBitmap { image ->
+                    for (x in listOf(bounds.left + 12, bounds.right - 12)) {
+                        assertEquals(value.name, expected.toArgb(), image.getPixel(x.toInt(), bounds.center.y.toInt()))
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w390dp-h844dp-mdpi")
+    fun timerLabelFollowsConnectionStateIncludingServerErrors() {
+        val base = russianState().copy(connectionReason = "Нет ответа от сервера")
+        for (state in VpnConnectionState.entries) {
+            val expected = when (state) {
+                VpnConnectionState.CONNECTED -> Color(0xFF7AE7C7)
+                VpnConnectionState.CONNECTING -> Color(0xFF66C4AA)
+                VpnConnectionState.DISCONNECTED, VpnConnectionState.FAILED -> Color(0xFFFF6B6B)
+            }
+            renderHome(base.copy(connectionState = state)).use {
+                val label = homeConnectionStatusLabel(AppLanguage.RU, state, base.connectionReason)
+                val bounds = compose.onNodeWithText(label).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                saveImage("home-timer-${state.name.lowercase()}")
+                withRenderedBitmap { bitmap ->
+                    assertTrue(state.name, (bounds.top.toInt() until bounds.bottom.toInt()).any { y ->
+                        (bounds.left.toInt() until bounds.right.toInt()).any { x ->
+                            bitmap.getPixel(x, y) == expected.toArgb()
+                        }
+                    })
+                }
+            }
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-television-mdpi")
+    fun tvFirstRunCentersBothStepsAndDrawsOneContinuousButtonEdge() = checkWideFirstRun(tv = true)
+
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp-land-mdpi")
+    fun tabletCentersBothFirstRunSteps() = checkWideFirstRun(tv = false)
+
+    private fun checkWideFirstRun(tv: Boolean) {
+        val model = layoutViewModel()
+        for ((step, label) in listOf(
+            InstallOnboardingStep.CONSENT to "Accept and continue",
+            InstallOnboardingStep.ROUTING to "Продолжить",
+        )) {
+            val language = if (step == InstallOnboardingStep.CONSENT) AppLanguage.EN else AppLanguage.RU
+            val state = AppUiState(
+                installOnboardingStep = step,
+                personalizationSettings = PersonalizationSettings(language = language, glassMode = GlassMode.SIMPLE),
+            )
+            render {
+                androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalInputModeManager provides remote) {
+                    val safe = if (tv) Modifier.padding(horizontal = 48.dp, vertical = 26.dp) else Modifier
+                    Box(Modifier.fillMaxSize().then(safe)) {
+                        InstallOnboardingScreen(state, model)
+                    }
+                }
+            }.use {
+                val action = compose.onNode(hasText(label) and hasClickAction())
+                val root = compose.onRoot().fetchSemanticsNode().boundsInRoot
+                val bounds = action.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                assertEquals(54f, bounds.height, 1f)
+                assertTrue(bounds.bottom <= root.bottom - 26f)
+                action.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.RequestFocus)
+                    .assertIsFocused()
+                saveImage("${if (tv) "tv" else "tablet"}-first-run-${step.name}")
+                assertEquals(root.center.x, bounds.center.x, 1f)
+                if (step == InstallOnboardingStep.CONSENT) {
+                    val terms = compose.onNode(hasText("Terms of use") and hasClickAction()).fetchSemanticsNode().boundsInRoot
+                    assertEquals(root.center.x, terms.center.x, 1f)
+                    withRenderedBitmap { bitmap ->
+                        // From each corner towards the centre: background, one light arc, then solid fill.
+                        for (left in listOf(false, true)) for (top in listOf(false, true)) {
+                            val pixels = (0..12).map { offset ->
+                                val x = if (left) bounds.left.toInt() + offset else bounds.right.toInt() - 1 - offset
+                                val y = if (top) bounds.top.toInt() + offset else bounds.bottom.toInt() - 1 - offset
+                                bitmap.getPixel(x, y)
+                            }
+                            val edge = pixels.indexOfFirst { android.graphics.Color.red(it) > 200 }
+                            assertTrue("Focus must follow the 18 dp corners", edge in 5..6)
+                            assertTrue("Gap in focused button", pixels.drop(edge).all { android.graphics.Color.green(it) >= 180 })
+                            assertEquals(NokiAccentPrimary.toArgb(), pixels.last())
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-television-mdpi")
+    fun tvWelcomeKeepsSignInAndCodeVisibleBesideTheLogo() {
+        val model = layoutViewModel()
+        render {
+            androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalInputModeManager provides remote) {
+                Box(Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 26.dp)) {
+                    LoginScreen(russianState().copy(authStep = AuthStep.WELCOME), model, false, {}, {}, {}, {})
+                }
+            }
+        }.use {
+            val root = compose.onRoot().fetchSemanticsNode().boundsInRoot
+            fun bounds(text: String) = compose.onNode(hasText(text) and hasClickAction())
+                .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val login = bounds("Войти")
+            val code = bounds("Войти по QR-коду или приглашению")
+            assertTrue(login.left > root.center.x && login.right < root.right - 48f)
+            assertTrue(bounds("Поддержка").right < root.center.x)
+            assertTrue(login.bottom < code.top && code.bottom < root.bottom - 26f)
+            fun move(key: Int, expected: String) {
+                compose.runOnIdle {
+                    activity.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, key))
+                    activity.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, key))
+                }
+                compose.onNodeWithText(expected).assertIsFocused()
+            }
+            compose.onNodeWithText("Войти")
+                .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.RequestFocus).assertIsFocused()
+            move(android.view.KeyEvent.KEYCODE_DPAD_DOWN, "Создать аккаунт")
+            move(android.view.KeyEvent.KEYCODE_DPAD_DOWN, "Войти с Telegram")
+            saveImage("tv-social-focus")
+            val pill = bounds("Войти с Telegram")
+            withRenderedBitmap { image ->
+                // At 45 degrees the centre of a 2 px inner stroke lies 1/sqrt(2) inside the arc.
+                val arc = (pill.height * .14645f + .7071f).toInt()
+                for (left in listOf(false, true)) for (top in listOf(false, true)) {
+                    val x = if (left) pill.left.toInt() + arc else pill.right.toInt() - arc - 1
+                    val y = if (top) pill.top.toInt() + arc else pill.bottom.toInt() - arc - 1
+                    assertTrue("Missing focus arc at ($x,$y)", (-1..1).any { dy ->
+                        android.graphics.Color.green(image.getPixel(x, y + dy)) > 170
+                    })
+                }
+            }
+            move(android.view.KeyEvent.KEYCODE_DPAD_RIGHT, "Войти с Google")
+            move(android.view.KeyEvent.KEYCODE_DPAD_DOWN, "Войти по QR-коду или приглашению")
+            move(android.view.KeyEvent.KEYCODE_DPAD_UP, "Войти с Telegram")
+            move(android.view.KeyEvent.KEYCODE_DPAD_UP, "Создать аккаунт")
+            move(android.view.KeyEvent.KEYCODE_DPAD_UP, "Войти")
+            move(android.view.KeyEvent.KEYCODE_DPAD_UP, "Поддержка")
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-television-mdpi")
+    fun tvRecoveryLinkHasRoomInsideTheFocusRing() {
+        val model = layoutViewModel()
+        render {
+            androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalInputModeManager provides remote) {
+                Box(Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 26.dp)) {
+                    LoginScreen(russianState().copy(authStep = AuthStep.EMAIL_LOGIN), model, false, {}, {}, {}, {})
+                }
+            }
+        }.use {
+            val label = "Восстановить пароль"
+            val link = compose.onNodeWithText(label)
+            link.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.RequestFocus)
+            val button = link.assertIsFocused().fetchSemanticsNode().boundsInRoot
+            val text = compose.onNodeWithText(label, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+            assertEquals(button.center.y, text.center.y, 1f)
+            assertTrue(text.left - button.left >= 14f && button.right - text.right >= 14f)
+            assertTrue(button.height >= 44f)
+            saveImage("tv-recovery-focus")
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-television-mdpi")
+    fun tvInviteCentersBothLabelsAndFitsBothModes() {
+        val id = "32f9a109-4019-4c33-9acf-726543abcdef"
+        val state = russianState().copy(screenStack = listOf(AppDestination.LOGIN, AppDestination.INVITE_DEVICE))
+        render {
+            Box(Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 26.dp)) {
+                InviteDeviceContent(state, false, {}, {}, {}) { ready ->
+                    ready(id)
+                    kotlinx.coroutines.awaitCancellation()
+                }
+            }
+        }.use {
+            compose.onNodeWithText("QR-код").assertIsSelected()
+            for (label in listOf("Ввести код", "QR-код")) {
+                val tab = compose.onNodeWithText(label)
+                val target = tab.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                val text = compose.onNodeWithText(label, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+                assertEquals(54f, target.height, 1f)
+                assertEquals(target.center.y, text.center.y, 1f)
+                assertEquals(target.center.x, text.center.x, 1f)
+                tab.performClick().assertIsSelected()
+                compose.onNodeWithText("Назад ко входу").assertIsDisplayed()
+                if (label == "Ввести код") saveImage("tv-invite-code")
+            }
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithContentDescription("QR-код для входа").fetchSemanticsNodes().isNotEmpty()
+            }
+            val qr = compose.onNodeWithContentDescription("QR-код для входа")
+                .assertIsDisplayed().fetchSemanticsNode().boundsInWindow
+            assertTrue(qr.top >= 26f && qr.left > 480f && qr.right <= 912f && qr.bottom <= 514f)
+            assertEquals(270f, qr.center.y, 1f)
+            saveImage("tv-invite-qr")
+            withRenderedBitmap { frame ->
+                // Decode the pixels in the final TV frame, after scaling, clipping and layout.
+                val side = qr.width.toInt()
+                val pixels = IntArray(side * side)
+                frame.getPixels(pixels, 0, side, qr.left.toInt(), qr.top.toInt(), side, side)
+                val source = com.google.zxing.RGBLuminanceSource(side, side, pixels)
+                val bitmap = com.google.zxing.BinaryBitmap(com.google.zxing.common.HybridBinarizer(source))
+                val link = com.google.zxing.qrcode.QRCodeReader().decode(bitmap).text
+                assertEquals("https://noki.ykino.tech/pair#$id", link)
+            }
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-television-mdpi")
+    fun tvAppFilterKeepsItsActionsBesideTheAppList() {
+        val model = layoutViewModel()
+        render {
+            Box(Modifier.fillMaxSize().padding(start = 48.dp, end = 48.dp, top = 80.dp, bottom = 26.dp)) {
+                AppFilterScreen(russianState(), model, rememberPrismalGlassLayer(), false, false)
+            }
+        }.use {
+            val apply = compose.onNodeWithText("Применить").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val list = compose.onNodeWithText("Приложения").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            assertTrue(apply.right < list.left && list.top < apply.top)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-television-mdpi")
+    fun tvSettingsKeepsTheChartBesideAllFiveMenuRows() {
+        val model = layoutViewModel()
+        render {
+            Box(Modifier.fillMaxSize().padding(start = 48.dp, end = 48.dp, top = 80.dp, bottom = 26.dp)) {
+                SettingsScreen(russianState(), model, rememberPrismalGlassLayer(), liveGlassEnabled = false,
+                    showBackground = false, showBottomNavigation = false)
+            }
+        }.use {
+            val root = compose.onRoot().fetchSemanticsNode().boundsInRoot
+            val chart = compose.onNodeWithText("За 30 дней").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val first = compose.onNodeWithText("Устройства").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val last = compose.onNodeWithText("Поддержка").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            assertTrue(chart.right < first.left && chart.right < last.left)
+            assertTrue(first.top >= 80f && last.bottom <= root.bottom - 26f)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w760dp-h500dp-land-mdpi")
+    fun landscapeHomeWithCompactTabletNavigation() = checkHomeNavigation("compact-tablet", checkMenus = true)
+
+    @Test
+    @Config(qualifiers = "w854dp-h392dp-land-mdpi")
+    fun landscapeHomeWithShortPhoneNavigation() = checkHomeNavigation("short-phone")
+
+    @Test
+    @Config(qualifiers = "w640dp-h360dp-land-mdpi")
+    fun landscapeHomeWithSmallPhoneNavigation() = checkHomeNavigation("small-phone", checkMenus = true)
+
+    @Test
+    @Config(qualifiers = "w600dp-h280dp-land-mdpi")
+    fun landscapeHomeWithLimitedHeight() = checkHomeNavigation("low-height")
+
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp-land-mdpi")
+    fun landscapeHomeWithWideTabletNavigation() = checkHomeNavigation("wide-tablet")
+
+    @Test
+    @Config(qualifiers = "w1120dp-h672dp-land-mdpi")
+    fun landscapeHomeWithLargeTabletNavigation() = checkHomeNavigation("large-tablet", checkMenus = true)
+
+    @Test
+    @Config(qualifiers = "w390dp-h844dp-port-mdpi")
+    fun portraitHomeWithBottomNavigation() = checkHomeNavigation("portrait", side = false)
+
+    private fun checkHomeNavigation(name: String, side: Boolean = true, checkMenus: Boolean = false) {
+        val model = layoutViewModel()
+        val base = russianState()
+        var state by androidx.compose.runtime.mutableStateOf(base.copy(
+            screenStack = listOf(AppDestination.HOME), isAuthenticated = true,
+            installOnboardingStep = InstallOnboardingStep.COMPLETE,
+            personalizationSettings = base.personalizationSettings.copy(glassMode = GlassMode.SIMPLE),
+            locations = listOf(com.noki.vpn.data.ServerLocation("dk", "DK", "Дания", "Copenhagen", "dk.example", isOnline = true)),
+            userProfile = base.userProfile.copy(selectedCountryCode = "DK", selectedServerCode = "dk",
+                serverSelectionMode = com.noki.vpn.data.ServerSelectionMode.COUNTRY,
+                username = "Александр", email = "alex@example.com"),
+        ))
+        render {
+            AppScreen(state, model, onGoogleLoginClicked = {}, onTelegramLoginClicked = {},
+                onTelegramLinkClicked = {}, onConnectClicked = {}, onTemporaryConnectClicked = {},
+                onDisconnectClicked = {}, onOpenVpnSettings = {}, onPickAvatarClicked = {})
+        }.use {
+            saveImage("home-nav-$name")
+            fun node(label: String) = compose.onNodeWithContentDescription(label).assertIsDisplayed()
+                .fetchSemanticsNode().boundsInRoot
+            val power = node("Подключить VPN")
+            val status = compose.onNodeWithText("Не подключено").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val quick = compose.onNodeWithText("Настройки соединения").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            assertEquals(power.width, status.width, 2f)
+            assertTrue(power.height >= 48f && status.bottom <= power.bottom)
+            val tabs = listOf("Главная", "Профиль", "Настройки").map { node(it) }
+            val gap = power.left - tabs.maxOf { it.right }
+            if (side) {
+                val (width, spacing) = when (name) {
+                    "small-phone", "low-height" -> 88f to 20f
+                    "wide-tablet", "large-tablet" -> 104f to 40f
+                    else -> 96f to 24f
+                }
+                assertEquals(if (width == 104f) 8f else 0f, tabs.first().left, 1f)
+                assertEquals("$name navigation gap", spacing, gap, 1f)
+                tabs.forEach {
+                    assertEquals(width, it.width, 1f)
+                    assertTrue(it.height >= 80f)
+                    assertEquals(tabs.first().height, it.height, 1f)
+                }
+                tabs.zipWithNext().forEach { (a, b) -> assertEquals(a.bottom, b.top, 1f) }
+                val top = tabs.first().top
+                val bottom = tabs.last().bottom
+                val country = compose.onNodeWithText("Дания").fetchSemanticsNode().boundsInRoot
+                val readings = compose.onNodeWithText("Загрузка").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                assertTrue(country.bottom < power.top && power.bottom < quick.top && quick.bottom < readings.top)
+                assertEquals("$name country and rail", country.top, top, 2f)
+                assertEquals(compose.onRoot().fetchSemanticsNode().boundsInRoot.center.y, (top + bottom) / 2f, 1f)
+                withRenderedBitmap { image ->
+                    val center = tabs.first().center
+                    val x = tabs.first().right.toInt() - 2
+                    for (dy in listOf(-20, 0, 20)) {
+                        assertEquals(NokiAccentPrimary.toArgb(), image.getPixel(x, center.y.toInt() + dy))
+                    }
+                    assertTrue(image.getPixel(x, center.y.toInt() + 24) != NokiAccentPrimary.toArgb())
+                    assertTrue(image.getPixel(x - 4, center.y.toInt()) != NokiAccentPrimary.toArgb())
+                }
+            } else {
+                assertTrue(quick.bottom < power.top)
+                assertTrue(tabs.zipWithNext().all { (a, b) -> a.right <= b.left })
+                assertTrue(tabs.minOf { it.top } - power.bottom >= 8f)
+            }
+            if (checkMenus) {
+                for ((destination, title) in listOf(AppDestination.ACCOUNT to "Профиль", AppDestination.SETTINGS to "Настройки")) {
+                    compose.runOnIdle { state = state.copy(screenStack = listOf(destination)) }
+                    val heading = compose.onNodeWithText(title).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                    assertEquals(tabs.first(), node("Главная"))
+                    assertTrue(heading.left >= tabs.first().right + gap - 1f)
+                    saveImage("menu-$name-${destination.name.lowercase()}")
+                    val lastAction = if (destination == AppDestination.ACCOUNT) "Выйти из аккаунта" else "Поддержка"
+                    compose.onNodeWithText(lastAction).performScrollTo().assertIsDisplayed()
+                }
+            }
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w800dp-h1280dp-port-mdpi")
+    fun tabletCentersThePortraitControls() = renderHome().use {
+        val root = compose.onRoot().fetchSemanticsNode().boundsInRoot
+        val control = compose.onNodeWithText("Настройки соединения").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertEquals(root.center.x, control.center.x, 1f)
+        assertTrue(control.width <= 480f)
+        saveImage("home-tablet")
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h720dp-land-mdpi")
+    fun tabletLandscapeKeepsStatsAndSettingsSideBySide() {
+        val viewModel = layoutViewModel()
+        val state = russianState().copy(userProfile = com.noki.vpn.data.UserProfile(
+            selectedPlanCode = com.noki.vpn.data.PlanCode.PLUS, selectedPlanCodeRaw = "plus-monthly"))
+        render {
+            SettingsScreen(state, viewModel, rememberPrismalGlassLayer(), liveGlassEnabled = false,
+                showBackground = false, showBottomNavigation = false)
+        }.use {
+            val stats = compose.onNodeWithText("За 30 дней").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val devices = compose.onNodeWithText("Устройства").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            assertTrue(stats.right < devices.left)
+            compose.onNodeWithText("Сегодня").assertDoesNotExist()
+            compose.onNodeWithText("Выход").assertDoesNotExist()
+            compose.onNodeWithText("Поддержка").assertIsDisplayed()
+            saveImage("settings-tablet")
+        }
+    }
+
     private fun renderHome(state: AppUiState = AppUiState(
         personalizationSettings = PersonalizationSettings(language = AppLanguage.RU),
     )): AutoCloseable {
@@ -1296,7 +2113,31 @@ class AdaptiveScreenLayoutTest {
     }
 
     @Test
-    fun currentDeviceUsesAccessiblePencil() {
+    @Config(qualifiers = "w360dp-h800dp-mdpi")
+    fun deviceListScrollsUnderTheFloatingBarAndKeepsSignOutOnOneLine() {
+        val model = layoutViewModel()
+        val state = russianState().copy(devices = listOf(DeviceSession("phone", "Pixel", "Android", true, true)) +
+            (1..9).map { DeviceSession("id$it", "PC $it", "Windows", false, true) })
+        render {
+            DevicesScreen(state, model, sharedBackdrop = rememberPrismalGlassLayer(),
+                showBackground = false, liveGlassEnabled = false)
+        }.use {
+            val root = compose.onRoot().fetchSemanticsNode().boundsInRoot
+            val list = compose.onNode(androidx.compose.ui.test.hasScrollAction(), useUnmergedTree = true)
+            assertEquals(root.bottom, list.fetchSemanticsNode().boundsInRoot.bottom, 1f)
+            val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+            compose.onNodeWithText("Выйти на всех устройствах, кроме текущего", useUnmergedTree = true)
+                .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            assertEquals(1, layouts.single().lineCount)
+            assertFalse(layouts.single().hasVisualOverflow)
+            list.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.ScrollBy) { it(0f, 5000f) }
+            val end = compose.onNodeWithText("Доп. устройства").assertIsDisplayed().fetchSemanticsNode()
+            assertTrue(end.boundsInRoot.bottom <= root.bottom - 60f)
+        }
+    }
+
+    @Test
+    fun deviceActionsKeepTheOriginalOrderAndCurrentPhoneRemainsAccessible() {
         val viewModel = layoutViewModel()
         render {
             DevicesScreen(
@@ -1311,16 +2152,20 @@ class AdaptiveScreenLayoutTest {
                 showBackground = false, liveGlassEnabled = false,
             )
         }.use {
-            compose.onNodeWithContentDescription("Переименовать").assertIsDisplayed()
+            compose.onNodeWithContentDescription("Управление устройством").assertIsDisplayed()
             compose.onNodeWithText("Переименовать").assertDoesNotExist()
-            val heading = compose.onNodeWithText("Текущее устройство").fetchSemanticsNode().boundsInRoot
-            val card = compose.onNode(hasText("Google Pixel 6") and hasClickAction()).fetchSemanticsNode().boundsInRoot
-            assertTrue("Current-device heading must be outside and above the card", heading.bottom < card.top)
-            compose.onNodeWithText("Основные устройства").assertDoesNotExist()
+            val phone = compose.onNode(hasText("Google Pixel 6") and hasText("Текущее устройство") and hasClickAction())
+                .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            compose.onNodeWithText("Основные устройства").assertIsDisplayed()
             compose.onNodeWithText("В доп. устройства").assertDoesNotExist()
-            assertEquals(1, compose.onAllNodes(hasText("Noki устройства")).fetchSemanticsNodes().size)
+            val exit = compose.onNodeWithText("Выйти на всех устройствах, кроме текущего")
+                .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val noki = compose.onNodeWithText("Noki устройства").fetchSemanticsNode().boundsInRoot
+            val add = compose.onAllNodesWithText("Добавить устройство")[0].fetchSemanticsNode().boundsInRoot
+            val other = compose.onNodeWithText("Noki — тестовое устройство").fetchSemanticsNode().boundsInRoot
+            assertTrue(phone.bottom <= exit.top && exit.bottom <= noki.top)
+            assertTrue(noki.bottom <= add.top && add.bottom <= other.top)
             compose.onNodeWithText("Доп. устройства").performScrollTo().assertIsDisplayed()
-            compose.onNodeWithText("Удалить все устройства кроме текущего").performScrollTo().assertIsDisplayed()
             saveImage("devices-wide")
         }
     }
@@ -1345,7 +2190,8 @@ class AdaptiveScreenLayoutTest {
             assertEquals(com.noki.vpn.AppDialog.MoveDevice("current", "shared"), viewModel.uiState.dialog)
             assertEquals("primary", viewModel.uiState.devices.single().trafficPool)
             compose.onNodeWithText("Отмена").performClick()
-            compose.onNodeWithText("Сохранить").assertIsDisplayed()
+            compose.onNodeWithText("Переименовать").assertIsDisplayed()
+            compose.onNodeWithText("Сохранить").assertDoesNotExist()
             assertEquals(com.noki.vpn.AppDialog.RenameDevice("current"), viewModel.uiState.dialog)
             compose.onNodeWithText("В доп. устройства").performClick()
             compose.onNodeWithText("Перенести").performClick()
@@ -1365,26 +2211,73 @@ class AdaptiveScreenLayoutTest {
         runtime.uiState = russianState().let { it.copy(incyDevices = it.incyDevices.copy(
             devices = listOf(com.noki.vpn.data.BackendIncyDevice("incy", "Laptop", trafficPool = "shared")),
             selectedDeviceId = "incy", nameInput = "Laptop", isManageDialogVisible = true,
+            importLink = com.noki.vpn.data.IncyImportLink.parse("incy://crypt1/" + "A".repeat(48)),
+            v2raynSubscriptionUrl = com.noki.vpn.data.V2raynSubscriptionUrl.parse("https://example.test/v2rayn/subscriptions/demo"),
         )) }
         render {
             DevicesScreen(viewModel.uiState, viewModel, sharedBackdrop = rememberPrismalGlassLayer(),
                 showBackground = false, liveGlassEnabled = false)
         }.use {
+            compose.onNodeWithText("Устройство INCY").assertIsDisplayed()
+            compose.onNodeWithText("Ссылка подключения INCY").assertIsDisplayed()
+            compose.onNodeWithText("v2rayN").performClick()
+            compose.onNodeWithText("Ссылка подписки v2rayN").assertIsDisplayed()
             compose.onNodeWithText("В основные устройства").performClick()
             compose.onNodeWithText("Перенести устройство?").assertIsDisplayed()
             assertEquals(com.noki.vpn.AppDialog.MoveDevice("incy", "primary", isIncy = true), viewModel.uiState.dialog)
             compose.onNodeWithText("Отмена").performClick()
             compose.onNodeWithText("В основные устройства").assertIsDisplayed()
+            compose.onNodeWithText("Ссылка подписки v2rayN").assertIsDisplayed()
             assertEquals(null, viewModel.uiState.dialog)
             assertEquals("shared", viewModel.uiState.incyDevices.devices.single().trafficPool)
         }
     }
 
     @Test
+    fun dismissingANoticeRestoresTheUnderlyingSheet() {
+        var notice by androidx.compose.runtime.mutableStateOf(false)
+        render {
+            NokiSheet("Параметры", AppLanguage.RU, {}) {
+                NokiRow("Открыть", onClick = { notice = true })
+            }
+            if (notice) NokiDialog("Нет доступа", { notice = false }) {
+                NokiActionButton("Понятно", onClick = { notice = false })
+            }
+        }.use {
+            compose.onNodeWithText("Открыть").performClick()
+            compose.onNodeWithText("Параметры").assertDoesNotExist()
+            compose.onNodeWithText("Понятно").performClick()
+            compose.onNodeWithText("Параметры").assertIsDisplayed()
+        }
+    }
+
+    @Test
+    fun removingAnIncyDeviceRequiresConfirmationOfTheSavedName() {
+        var deletions = 0
+        val incy = com.noki.vpn.IncyDevicesUiState(
+            devices = listOf(com.noki.vpn.data.BackendIncyDevice("incy", "Laptop", trafficPool = "shared")),
+            selectedDeviceId = "incy", nameInput = "Черновик", isManageDialogVisible = true,
+        )
+        render {
+            IncyDeviceDialogs(incy, AppLanguage.RU, {}, {}, {}, {}, {}, { deletions++ }, {})
+        }.use {
+            compose.onNodeWithText("Удалить").performScrollTo().performClick()
+            compose.onNodeWithText("Удалить устройство?").assertIsDisplayed()
+            compose.onNodeWithText("«Laptop»", substring = true).assertIsDisplayed()
+            compose.onNodeWithText("Отмена").performClick()
+            compose.onNodeWithText("Устройство INCY").assertIsDisplayed()
+            assertEquals(0, deletions)
+            compose.onNodeWithText("Удалить").performScrollTo().performClick()
+            compose.onNodeWithText("Удалить").performClick()
+            assertEquals(1, deletions)
+        }
+    }
+
+    @Test
     fun moveConfirmationDisablesBothActionsDuringRequest() {
         render {
-            DevicesConfirmDialog("Перенести устройство?", "Phone", "Перенос…", "Отмена", null, false, 1f,
-                {}, {}, isLoading = true)
+            DevicesDialog("Перенести устройство?", AppLanguage.RU, "Перенос…",
+                onDismiss = {}, onConfirm = {}, isLoading = true) { androidx.compose.material3.Text("Phone") }
         }.use {
             compose.onNodeWithText("Перенос…").assertIsNotEnabled()
             compose.onNodeWithText("Отмена").assertIsNotEnabled()
@@ -1402,7 +2295,7 @@ class AdaptiveScreenLayoutTest {
             incyDevices = it.incyDevices.copy(devices = listOf(
                 com.noki.vpn.data.BackendIncyDevice("shared-incy", "Shared INCY", trafficPool = "shared"),
             )),
-            userProfile = it.userProfile.copy(sharedTrafficUsedGb = 1.0, sharedTrafficLimitGb = 2.0,
+            userProfile = it.userProfile.copy(sharedTrafficUsedGb = 0.5, sharedTrafficLimitGb = 2.0,
                 sharedPeriodEnd = "2026-11-01T00:00:00+03:00", sharedFreeOnly = true),
         ) }
         render {
@@ -1411,7 +2304,12 @@ class AdaptiveScreenLayoutTest {
         }.use {
             compose.onNodeWithText("Устройств: 2").assertIsDisplayed()
             compose.onNodeWithText("Общий трафик").assertIsDisplayed()
-            compose.onNodeWithText("1 ГБ / 2 ГБ").assertIsDisplayed()
+            compose.onNodeWithText("из 2 ГБ").assertIsDisplayed()
+            compose.onNodeWithText("1,5").assertIsDisplayed()
+            compose.onNodeWithText("Использовано 0,5 ГБ").assertIsDisplayed()
+            compose.onNodeWithText("75%").assertIsDisplayed()
+            assertSharedBalance(.75f)
+            saveImage("additional-devices-remaining")
             compose.onNodeWithText("Квота обновится", substring = true).assertDoesNotExist()
             compose.onNodeWithText("На все доп. устройства", substring = true).assertDoesNotExist()
             compose.onNodeWithText("До обновления квоты", substring = true).assertDoesNotExist()
@@ -1420,7 +2318,7 @@ class AdaptiveScreenLayoutTest {
             compose.onNodeWithText("Shared phone").performScrollTo().assertIsDisplayed()
             compose.onNodeWithText("Shared INCY").performScrollTo().assertIsDisplayed()
             compose.onNodeWithText("Добавить устройство").assertDoesNotExist()
-            compose.onNodeWithText("Создать код для подключения устройства").assertDoesNotExist()
+            compose.onNodeWithText("Подключить устройство").assertDoesNotExist()
             saveImage("additional-devices")
         }
     }
@@ -1457,53 +2355,440 @@ class AdaptiveScreenLayoutTest {
     }
 
     @Test
-    fun tallProfileStartsAtTop() = render {
+    fun profileOpensHistoryOnSharedBackgroundAndReturnsToTheList() {
+        val item = com.noki.vpn.data.BackendAppNotification("1", "Платёж получен", "Оплата прошла", "2026-12-10T12:15:00Z")
+        var deleted: String? = null
+        renderProfile(notifications = listOf(item), onDelete = { deleted = it }).use {
+            compose.onNodeWithContentDescription("Уведомления").performClick()
+            compose.onNodeWithText("Текущий тариф").assertDoesNotExist()
+            compose.onNodeWithText("Декабрь 2026").assertIsDisplayed()
+            compose.onNodeWithText(item.title).performClick()
+            compose.onNodeWithText(item.message).assertIsDisplayed()
+            compose.onNodeWithText("Удалить уведомление").performClick()
+            assertEquals(item.id, deleted)
+            compose.onNodeWithText("Уведомление").performClick()
+            compose.onNodeWithText("Уведомления").performClick()
+            compose.onNodeWithText("Текущий тариф").assertIsDisplayed()
+        }
+    }
+
+    private val poll by lazy {
+        com.noki.vpn.data.AppCampaign("afcbb359-792d-420b-99e9-e9765d6b10f1",
+            "e0b0c19d-331b-4d12-8d0b-a38baee03b3e", "poll", "Где вы чаще включаете Noki?",
+            "Выберите один вариант", null, listOf("На телефоне", "На компьютере", "На телевизоре"), null, 0, false, true)
+    }
+
+    @Test
+    @Config(qualifiers = "w390dp-h844dp-mdpi")
+    fun campaignPollAcknowledgesOnceAndShowsTheRecordedChoice() {
+        var shown = 0
+        val answers = mutableListOf<Int>()
+        render {
+            CampaignDialog(poll, AppLanguage.RU, {}, { shown++ }, { answers.add(it); it }, {})
+        }.use {
+            compose.onNodeWithText("Ответить").assertIsNotEnabled()
+            compose.onNodeWithText("На телевизоре").performClick()
+            saveImage("campaign-poll")
+            compose.onNodeWithText("Ответить").performClick()
+            compose.onNodeWithText("Ваш ответ: На телевизоре").assertIsDisplayed()
+            compose.onNodeWithText("Ответить").assertDoesNotExist()
+            assertEquals(1, shown)
+            assertEquals(listOf(2), answers)
+        }
+    }
+
+    @Test
+    fun campaignHistoryOpensTheSamePublicationEvenForAnImageWithoutText() {
+        val item = poll.copy(title = "", message = "", kind = "banner", options = emptyList(),
+            image = android.graphics.Bitmap.createBitmap(64, 32, android.graphics.Bitmap.Config.ARGB_8888))
+        val entry = item.historyItem(AppLanguage.RU)
+        val store = com.noki.vpn.data.AppNotificationHistoryStore
+        val once = store.mergeState(com.noki.vpn.data.StoredAppNotificationHistory(), entry)
+        val restored = store.decodeState(store.encodeState(store.mergeState(once, entry)))
+        assertEquals(1, restored.notifications.size)
+        assertEquals(entry.action, restored.notifications.single().action)
+        var clicked: String? = null
+        renderProfile(notifications = restored.notifications, onCampaign = { clicked = it.id }).use {
+            compose.onNodeWithContentDescription("Уведомления").performClick()
+            compose.onNodeWithText("Изображение от Noki").performClick()
+            assertEquals(item.historyId, clicked)
+        }
+        render { CampaignDialog(item, AppLanguage.RU, {}, {}, { it }, {}) }.use {
+            compose.onNodeWithContentDescription("Изображение от Noki").assertIsDisplayed()
+            compose.onNodeWithText("Закрыть").assertIsDisplayed()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h720dp-mdpi")
+    fun campaignEmailLinksOnlyAfterAcknowledgmentAndExplainsTheReward() {
+        var links = 0
+        render {
+            CampaignDialog(poll.copy(kind = "email", title = "", message = "", options = emptyList(), bonusDays = 4),
+                AppLanguage.RU, {}, {}, { it }, { links++ })
+        }.use {
+            compose.onNodeWithText("4 дня подписки", substring = true).assertIsDisplayed()
+            compose.onNodeWithText("подключим Plus", substring = true).assertIsDisplayed()
+            saveImage("campaign-email")
+            compose.onNodeWithText("Привязать почту").performClick()
+            assertEquals(1, links)
+        }
+    }
+
+    @Test
+    fun seasonalSnowSettlesOnConnectionSettingsAndShakesOff() {
+        assertFalse(snowSeason(java.time.LocalDate.parse("2026-12-24")))
+        assertTrue(snowSeason(java.time.LocalDate.parse("2026-12-25")))
+        assertTrue(snowSeason(java.time.LocalDate.parse("2027-01-03")))
+        assertFalse(snowSeason(java.time.LocalDate.parse("2027-01-04")))
+        val snow = HomeSnow(1f, kotlin.random.Random(42))
+        val size = androidx.compose.ui.geometry.Size(390f, 844f)
+        snow.anchor(androidx.compose.ui.geometry.Rect(20f, 540f, 370f, 592f))
+        repeat(900) { snow.step(1f / 30f, size) }
+        assertTrue(snow.depth in 3f..8.3f)
+        snow.acceleration(0f, 9.81f, 0f)
+        snow.acceleration(21f, 0f, 0f)
+        assertTrue(snow.depth > 0f)
+        repeat(4) { snow.step(1f / 30f, size) }
+        snow.acceleration(-22f, 0f, 0f)
+        assertEquals(0f, snow.depth, .01f)
+        repeat(300) { snow.step(1f / 30f, size) }
+        assertTrue(snow.depth > 0f)
+    }
+
+    private fun assertSharedBalance(expected: Float) {
+        compose.onNode(androidx.compose.ui.test.hasProgressBarRangeInfo(
+            androidx.compose.ui.semantics.ProgressBarRangeInfo(expected, 0f..1f),
+        ), useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w390dp-h844dp-mdpi")
+    fun profileTracksTheRemainingSharedBalanceAsUsageChanges() {
+        var profile by androidx.compose.runtime.mutableStateOf(
+            com.noki.vpn.data.UserProfile(sharedTrafficUsedGb = 0.0, sharedTrafficLimitGb = 1024.0),
+        )
+        renderProfile(profile = { profile }).use {
+            compose.onNodeWithText("1024 ГБ · 100%").assertIsDisplayed()
+            assertSharedBalance(1f)
+            saveImage("profile-full-allowance")
+            compose.runOnIdle { profile = profile.copy(sharedTrafficUsedGb = 384.0) }
+            compose.onNodeWithText("640 ГБ · 62,5%").assertIsDisplayed()
+            assertSharedBalance(.625f)
+            saveImage("profile-partial-allowance")
+            compose.runOnIdle { profile = profile.copy(sharedTrafficUsedGb = 1024.0) }
+            compose.onNodeWithText("0 ГБ · 0%").assertIsDisplayed()
+            assertSharedBalance(0f)
+            saveImage("profile-empty-allowance")
+        }
+    }
+
+    private fun renderProfile(
+        invited: Boolean = false,
+        profile: () -> com.noki.vpn.data.UserProfile = { com.noki.vpn.data.UserProfile() },
+        notifications: List<com.noki.vpn.data.BackendAppNotification> = emptyList(),
+        onCampaign: (com.noki.vpn.data.BackendAppNotification) -> Unit = {},
+        onDelete: (String) -> Unit = {},
+        checkout: () -> com.noki.vpn.PaymentCheckoutState = { com.noki.vpn.PaymentCheckoutState() },
+        applyPromo: (String) -> Unit = {},
+        clearPromo: () -> Unit = {},
+        logout: () -> Unit = {},
+        denied: () -> Unit = {},
+    ) = render {
         AccountScreen(
-            state = AppUiState(personalizationSettings = PersonalizationSettings(language = AppLanguage.RU)),
+            state = AppUiState(
+                userProfile = profile(),
+                paymentCheckout = checkout(),
+                currentDeviceAccessRole = if (invited) "invited" else "owner",
+                appNotificationHistory = notifications,
+                personalizationSettings = PersonalizationSettings(language = AppLanguage.RU),
+            ),
             sharedBackdrop = null, liveGlassEnabled = false,
             onPersonalizationClicked = {}, onPlansClicked = {}, onDevicesClicked = {}, onSupportClicked = {},
-            onSecurityClicked = {}, onNotificationsClicked = {}, onNotificationDeleted = {},
-            onPaymentHistoryClicked = {}, onApplyPromoCode = {}, onClearPromoCode = {},
-            onDeleteAccountClicked = {}, onAccessDenied = {}, onDismissDialog = {}, onConfirmDialog = {},
+            onSecurityClicked = {}, onNotificationsClicked = {}, onNotificationDeleted = onDelete,
+            onCampaignClicked = onCampaign,
+            onPaymentHistoryClicked = {}, onApplyPromoCode = applyPromo, onClearPromoCode = clearPromo,
+            onRequestLogout = logout, onLogoutConfirmed = {},
+            onDeleteAccountClicked = {}, onAccessDenied = denied, onDismissDialog = {}, onConfirmDialog = {},
         )
-    }.use {
+    }
+
+    @Test
+    @Config(qualifiers = "w390dp-h844dp-mdpi")
+    fun profileAcceptsPromoInPlaceAndResetsFeedbackWhenEditing() {
+        var checkout by androidx.compose.runtime.mutableStateOf(com.noki.vpn.PaymentCheckoutState())
+        val submissions = mutableListOf<String>()
+        renderProfile(
+            checkout = { checkout },
+            clearPromo = { checkout = com.noki.vpn.PaymentCheckoutState() },
+            applyPromo = { code ->
+                submissions.add(code)
+                checkout = if (code == "NOKI10") checkout.copy(
+                    promo = com.noki.vpn.data.BackendPromo("days", 10, code, null),
+                    promoMessage = "Добавлено дней: 10",
+                ) else checkout.copy(promoError = "Неверный код")
+            },
+        ).use {
+            val input = compose.onNode(hasSetTextAction()).assertIsDisplayed()
+            val apply = compose.onNodeWithText("Применить").assertIsNotEnabled()
+            input.performClick().assertIsFocused().performTextInput("NOKI")
+            compose.onNodeWithText("Введите промокод").assertDoesNotExist()
+            compose.onNodeWithText("Текущий тариф").assertIsDisplayed()
+            apply.performClick()
+            compose.onNodeWithText("Неверный код").assertIsDisplayed()
+            input.performClick().performTextReplacement("NOKI10")
+            compose.onNodeWithText("Неверный код").assertDoesNotExist()
+            input.performImeAction()
+            compose.onNodeWithText("Добавлено дней: 10").assertIsDisplayed()
+            compose.onNodeWithText("Применён").assertIsNotEnabled()
+            assertEquals(listOf("NOKI", "NOKI10"), submissions)
+            input.performTextReplacement("NEW")
+            compose.onNodeWithText("Добавлено дней: 10").assertDoesNotExist()
+        }
+    }
+
+    @Test
+    fun invitedProfileKeepsPlanAndTrafficAccessRestrictions() {
+        var denied = 0
+        renderProfile(invited = true) { denied++ }.use {
+            compose.onNodeWithText("Текущий тариф").performClick()
+            compose.onNodeWithText("Трафик доп. устройств").performClick()
+            compose.onNode(hasSetTextAction()).assertDoesNotExist()
+            compose.onNodeWithText("Промокод").performClick()
+            compose.onNodeWithText("Применить").performClick()
+            assertEquals(4, denied)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w390dp-h844dp-mdpi")
+    fun profileKeepsSpaceOnBothSidesOfIdentity(): Unit = renderProfile(profile = {
+        com.noki.vpn.data.UserProfile(
+            username = "Александр", email = "alex@example.com",
+            selectedPlanCode = com.noki.vpn.data.PlanCode.PLUS,
+            selectedPlanCodeRaw = "plus", selectedPlanName = "Plus",
+            subscriptionExpiresAt = "2027-10-28T12:00:00Z", sharedTrafficUsedGb = 0.0, sharedTrafficLimitGb = 2048.0,
+        )
+    }).use {
+        val header = compose.onNodeWithContentDescription("Уведомления").fetchSemanticsNode().boundsInRoot
+        val identity = compose.onNode(hasText("Александр") and hasText("alex@example.com") and hasClickAction())
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val plan = compose.onNode(hasText("Текущий тариф") and hasClickAction())
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        compose.onNodeWithText("действует до").assertIsDisplayed()
+        assertTrue("Space after title", identity.top - header.bottom >= 28f)
+        assertTrue("Space before plan", plan.top - identity.bottom >= 34f)
+        assertSimplePanel(plan.left, plan.center.y)
+        withRenderedBitmap { bitmap ->
+            assertEquals("Simple plan has a uniform fill", NokiSimplePanel.toArgb(),
+                bitmap.getPixel((plan.right - 10).toInt(), (plan.top + 26).toInt()))
+        }
+        saveImage("profile-identity")
+        compose.onNodeWithText("Выйти из аккаунта").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun tallProfileStartsAtTop() = renderProfile().use {
         val header = compose.onNodeWithText("Профиль").fetchSemanticsNode().boundsInRoot
         val root = compose.onRoot().fetchSemanticsNode().boundsInRoot
         assertTrue("Profile must begin in the top tenth of the screen", header.top < root.height / 10)
         compose.onNodeWithText("Поддержка").performScrollTo()
-        val devices = compose.onNodeWithText("Устройства").fetchSemanticsNode().boundsInRoot
+        val devices = compose.onNodeWithText("Трафик доп. устройств").fetchSemanticsNode().boundsInRoot
         val support = compose.onNodeWithText("Поддержка").fetchSemanticsNode().boundsInRoot
         assertTrue("Devices must precede support", devices.bottom < support.top)
         saveImage("profile-wide")
     }
 
     @Test
-    fun deviceActionsHaveEqualBoundsAndRenameRemainsClickable() {
+    fun deviceActionsAreGroupedAboveRemovalAndForwardTheSelectedDevice() {
+        var deletions = 0
         var renamed = false
         var moved = false
+        var access: Pair<String, Boolean>? = null
         render {
-            DeleteDeviceDialog(
-                device = DeviceSession("fixture", "Noki — тестовое устройство", "Android", false, false),
-                language = AppLanguage.RU, scale = 470f / 370f,
-                backdrop = null, liveGlassEnabled = false,
-                onDismiss = {}, onFullAccessChanged = { _, _ -> }, onMove = { moved = true },
-                onRename = { renamed = true }, onConfirm = {},
+            DeviceActionsSheet(
+                device = DeviceSession("fixture", "Тестовое устройство", "Android", false, false, accessRole = "invited"),
+                language = AppLanguage.RU,
+                onDismiss = {}, onFullAccessChanged = { id, grant -> access = id to grant }, onMove = { moved = true },
+                onRename = { renamed = true }, onConfirm = { deletions++ },
             )
         }.use {
+            compose.onNodeWithText("Тестовое устройство").assertIsDisplayed()
+            compose.onNodeWithText("Основное устройство").assertIsDisplayed()
             val rename = compose.onNode(hasText("Переименовать") and hasClickAction())
+            val move = compose.onNode(hasText("В доп. устройства") and hasClickAction())
             val delete = compose.onNode(hasText("Удалить устройство") and hasClickAction())
             val renameBounds = rename.fetchSemanticsNode().boundsInRoot
+            val moveBounds = move.fetchSemanticsNode().boundsInRoot
             val deleteBounds = delete.fetchSemanticsNode().boundsInRoot
             assertEquals(deleteBounds.width, renameBounds.width, 1f)
-            assertEquals(deleteBounds.height, renameBounds.height, 1f)
             assertEquals(deleteBounds.left, renameBounds.left, 1f)
-            assertTrue("Device actions need a distinct gap", deleteBounds.top - renameBounds.bottom >= renameBounds.height * 0.30f)
-            saveImage("device-dialog-wide")
-            compose.onNode(hasText("В доп. устройства") and hasClickAction()).performClick()
+            assertTrue(moveBounds.top >= renameBounds.bottom && moveBounds.bottom < deleteBounds.top)
+            compose.onNodeWithText("Дать полный доступ").performClick()
+            assertEquals("fixture" to true, access)
+            saveImage("device-dialog-wide", includeDialogs = true)
+            move.performClick()
             assertTrue(moved)
             rename.performClick()
             assertTrue(renamed)
+            delete.performClick()
+            compose.onNodeWithText("Удалить устройство?").assertIsDisplayed()
+            compose.onNodeWithText("«Тестовое устройство»", substring = true).assertIsDisplayed()
+            assertEquals(0, deletions)
+            compose.onNodeWithText("Отмена").performClick()
+            delete.assertIsDisplayed().performClick()
+            assertEquals(0, deletions)
+            compose.onNodeWithText("Удалить").performClick()
+            assertEquals(1, deletions)
         }
+    }
+
+    @Test
+    fun inviteSheetOnlySharesTheManualCodeAndProvidesACopyAction(): Unit = render {
+        DeviceInviteSheet("DEMO1-DEMO2", null, AppLanguage.RU, {})
+    }.use {
+        compose.onNodeWithContentDescription("QR-код приглашения").assertDoesNotExist()
+        val code = compose.onNodeWithText("DEMO1-DEMO2").assertIsDisplayed().fetchSemanticsNode()
+        val copy = compose.onNodeWithText("Скопировать код").assertIsDisplayed()
+        assertTrue(code.boundsInRoot.bottom < copy.fetchSemanticsNode().boundsInRoot.top)
+        saveImage("device-invite", includeDialogs = true)
+        copy.performClick()
+        compose.onNodeWithText("Скопировано").assertIsDisplayed()
+        Unit
+    }
+
+    @Test
+    @Config(qualifiers = "w390dp-h844dp-mdpi")
+    fun localLogsActionStandsOutOnTheOpaqueDiagnosticsPanel() {
+        var sends = 0
+        render {
+            SecurityLoggingRow(
+                loggingEnabled = true, anonymousLogsEnabled = true,
+                isUploadingLogs = false, logUploadMessage = null,
+                backdrop = null, liveGlassEnabled = false, language = AppLanguage.RU,
+                onLoggingEnabledChange = {}, onAnonymousLogsChange = {}, onUploadLocalLogs = { sends++ },
+            )
+        }.use {
+            val action = compose.onNodeWithText("Отправить локальные логи").assertIsDisplayed()
+            val bounds = action.fetchSemanticsNode().boundsInRoot
+            saveImage("diagnostics-opaque")
+            withRenderedBitmap { bitmap ->
+                val y = bounds.center.y.toInt()
+                assertEquals(NokiSimplePanel.toArgb(), bitmap.getPixel(10, y))
+                assertEquals(NokiStroke.toArgb(), bitmap.getPixel(36, y))
+            }
+            action.performClick()
+            assertEquals(1, sends)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w390dp-h844dp-mdpi")
+    fun pairingCameraDenialOffersSettingsOrAnInviteForTheNewDevice() {
+        var settings = 0
+        var invitations = 0
+        render {
+            Box(Modifier.fillMaxSize().padding(horizontal = 21.dp), contentAlignment = androidx.compose.ui.Alignment.Center) {
+                InviteQrCameraUnavailable(AppLanguage.RU, { settings++ }, { invitations++ })
+            }
+        }.use {
+            compose.onNodeWithText("Нет доступа к камере").assertIsDisplayed()
+            compose.onNodeWithText("QR-код нового устройства", substring = true).assertIsDisplayed()
+            compose.onNodeWithText("введите его на новом устройстве", substring = true).assertIsDisplayed()
+            saveImage("pairing-camera-denied")
+            compose.onNodeWithText("Открыть настройки").performClick()
+            assertEquals(1, settings)
+            assertEquals(0, invitations)
+            compose.onNodeWithText("Создать код приглашения").performClick()
+            assertEquals(1, invitations)
+        }
+        render {
+            InviteQrCameraUnavailable(AppLanguage.EN, null, { invitations++ })
+        }.use {
+            compose.onNodeWithText("Camera unavailable").assertIsDisplayed()
+            compose.onNodeWithText("Open settings").assertDoesNotExist()
+            compose.onNodeWithText("Create invite code").performClick()
+            assertEquals(2, invitations)
+        }
+    }
+
+    @Test
+    fun pairingOwnerMustSelectAnActionAndConfirmTheMatchingDevice() {
+        var scans = 0
+        var invitations = 0
+        render {
+            DeviceInviteMethods(AppLanguage.RU, { scans++ }, { invitations++ }, {})
+        }.use {
+            compose.onNodeWithText("Сканировать QR-код").performClick()
+            assertEquals(1, scans)
+            assertEquals(0, invitations)
+            compose.onNodeWithText("Создать код приглашения").performClick()
+            assertEquals(1, invitations)
+        }
+        var approvals = 0
+        var dismissals = 0
+        render {
+            DevicePairingDialog(DevicePairingReview.Confirm("32f9a109-4019-4c33-9acf-726543abcdef", "Android TV", fullAccess = true),
+                AppLanguage.RU, { dismissals++ }, { approvals++ })
+        }.use {
+            compose.onNodeWithText("Android TV").assertIsDisplayed()
+            compose.onNodeWithText("на знакомом устройстве", substring = true).assertDoesNotExist()
+            compose.onNodeWithText("Устройство получит полный доступ к аккаунту.").assertIsDisplayed()
+            compose.onNodeWithText("Отмена").performClick()
+            assertEquals(1, dismissals)
+            assertEquals(0, approvals)
+            compose.onNodeWithText("Разрешить").performClick()
+            assertEquals(1, approvals)
+        }
+    }
+
+    @Test
+    fun pairingCannotBeApprovedWhileSignedOutOrUsingAGuestSession() {
+        val model = layoutViewModel()
+        val runtime = org.robolectric.util.ReflectionHelpers.getField<com.noki.vpn.AppUiRuntime>(model, "runtime")
+        val id = "32f9a109-4019-4c33-9acf-726543abcdef"
+        runtime.uiState = russianState().copy(screenStack = listOf(AppDestination.LOGIN))
+        model.reviewDevicePairing(id)
+        assertTrue(model.uiState.inviteDeviceForm.pairingReview is DevicePairingReview.Error)
+        model.approveDevicePairing()
+        assertFalse(model.uiState.isAuthenticated)
+        model.dismissDevicePairing()
+        runtime.uiState = russianState().copy(isAuthenticated = true, currentDeviceAccessRole = "invited",
+            screenStack = listOf(AppDestination.HOME))
+        model.reviewDevicePairing(id)
+        assertEquals(com.noki.vpn.AppDialog.AccessDenied, model.uiState.dialog)
+        assertEquals(null, model.uiState.inviteDeviceForm.pairingReview)
+        runtime.uiState = model.uiState.copy(dialog = null, inviteDeviceForm = model.uiState.inviteDeviceForm.copy(
+            pairingReview = DevicePairingReview.Confirm(id, "Android TV", fullAccess = false)))
+        model.approveDevicePairing()
+        assertEquals(com.noki.vpn.AppDialog.AccessDenied, model.uiState.dialog)
+        assertEquals(null, model.uiState.inviteDeviceForm.pairingReview)
+    }
+
+    @Test
+    fun pairingQrExpiresAndCanBeRefreshedWithoutReusingTheOldRequest() {
+        var starts = 0
+        var cancelled = false
+        render {
+            PairingQrPanel(AppLanguage.RU, 250.dp, active = true) { ready ->
+                if (++starts == 1) return@PairingQrPanel "Срок действия QR-кода истёк"
+                ready("32f9a109-4019-4c33-9acf-726543abcdef")
+                try {
+                    kotlinx.coroutines.awaitCancellation()
+                } finally {
+                    cancelled = true
+                }
+            }
+        }.use {
+            compose.onNodeWithText("Срок действия QR-кода истёк").assertIsDisplayed()
+            compose.onNodeWithText("Обновить QR-код").performClick()
+            compose.waitUntil(4000) {
+                compose.onAllNodesWithContentDescription("QR-код для входа").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithContentDescription("QR-код для входа").assertIsDisplayed()
+            assertEquals(2, starts)
+        }
+        assertTrue(cancelled)
     }
 
     private fun render(content: @Composable () -> Unit): AutoCloseable {
@@ -1511,25 +2796,42 @@ class AdaptiveScreenLayoutTest {
         activity = controller.get()
         activity.setContent {
             NokiTheme {
-                Box(Modifier.fillMaxSize().background(Color(0xFF051018))) { content() }
+                Box(Modifier.fillMaxSize().background(NokiBgBase)) { content() }
             }
         }
         compose.waitForIdle()
         return AutoCloseable { controller.pause().stop().destroy() }
     }
 
+    private fun assertSimplePanel(left: Float, y: Float) {
+        val inset = 9f * activity.resources.displayMetrics.density
+        withRenderedBitmap { bitmap ->
+            assertEquals("Opaque simple panel", Color(0xFF262626).toArgb(),
+                bitmap.getPixel((left + inset).toInt(), y.toInt()))
+        }
+    }
+
     private fun saveImage(name: String, includeDialogs: Boolean = false) {
         val directory = File("build-compose-2026/reports/ui-layout").apply { mkdirs() }
         File(directory, "$name.png").outputStream().use { output ->
-            compose.runOnIdle {
-                val view = if (includeDialogs) {
-                    org.robolectric.shadow.api.Shadow.extract<org.robolectric.shadows.ShadowWindowManagerImpl>(
-                        activity.windowManager,
-                    ).views.last()
-                } else activity.window.decorView
-                val bitmap = android.graphics.Bitmap.createBitmap(view.width, view.height, android.graphics.Bitmap.Config.ARGB_8888)
-                view.draw(android.graphics.Canvas(bitmap))
+            withRenderedBitmap(includeDialogs) { bitmap ->
                 bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, output)
+            }
+        }
+    }
+
+    private fun withRenderedBitmap(includeDialogs: Boolean = false, check: (android.graphics.Bitmap) -> Unit) {
+        compose.runOnIdle {
+            val view = if (includeDialogs) {
+                org.robolectric.shadow.api.Shadow.extract<org.robolectric.shadows.ShadowWindowManagerImpl>(
+                    activity.windowManager,
+                ).views.last()
+            } else activity.window.decorView
+            val bitmap = android.graphics.Bitmap.createBitmap(view.width, view.height, android.graphics.Bitmap.Config.ARGB_8888)
+            try {
+                view.draw(android.graphics.Canvas(bitmap))
+                check(bitmap)
+            } finally {
                 bitmap.recycle()
             }
         }

@@ -12,6 +12,22 @@ import org.junit.Test
 
 class EndpointHealthEventsConcurrencyTest {
     @Test
+    fun `a rejected token cannot flood health uploads across reporters while waiting for refresh`() = runBlocking {
+        val store = InMemoryEndpointHealthEventStore()
+        val attempts = mutableListOf<String>()
+        fun reporter() = EndpointHealthEventReporter(store, upload = { token, _ ->
+            attempts += token
+            if (token == "expired") throw BackendException("unauthorized", 401)
+        })
+        repeat(12) { reporter().recordEvent(settings("expired"), event("test$it")) }
+        assertEquals(listOf("expired"), attempts)
+        assertEquals(12, store.loadEndpointHealthEventQueue().size)
+        reporter().flush(settings("refreshed"))
+        assertEquals(listOf("expired", "refreshed"), attempts)
+        assertTrue(store.loadEndpointHealthEventQueue().isEmpty())
+    }
+
+    @Test
     fun `waiting flush rechecks consent and auth session after acquiring mutex`() = runBlocking {
         for (changeAccount in listOf(false, true)) {
             val store = InMemoryEndpointHealthEventStore()

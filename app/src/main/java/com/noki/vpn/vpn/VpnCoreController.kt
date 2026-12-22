@@ -91,6 +91,8 @@ internal class VpnCoreController(
         captureRef.set(capture)
         coreLogCapture = capture
         core.startOrReloadService(config, options)
+        // The first health probe must not replace a peer already started with the main config.
+        youtubeEndpointDigest = VpnConfigFactory.embeddedYoutubeEndpoint(config)?.let(::endpointDigest)
         true
     } catch (error: Throwable) {
         stop()
@@ -139,17 +141,24 @@ internal class VpnCoreController(
     }
 
     override fun prepareReadinessCandidates(targetUrls: List<String>, timeoutMillis: Long, watchdog: Boolean): VpnReadinessProbe =
-        prepareCandidates("proxy", targetUrls, timeoutMillis, watchdog)
+        prepareProbe { core ->
+            if (watchdog) core.prepareWatchdogCandidates("proxy", strings(targetUrls), timeoutMillis)
+            else core.prepareReadinessCandidates("proxy", strings(targetUrls), timeoutMillis)
+        }
 
-    override fun prepareYoutubeProbe(): VpnReadinessProbe =
-        prepareCandidates("youtube-ru", listOf("https://redirector.googlevideo.com/report_mapping"), 2_500, watchdog = true)
+    @Synchronized
+    override fun youtubeStalledTransports(): Int = server?.youtubeStalledTransports() ?: 0
 
-    private fun prepareCandidates(outbound: String, targetUrls: List<String>, timeoutMillis: Long, watchdog: Boolean): VpnReadinessProbe {
-        val core = server
+    @Synchronized
+    override fun prepareYoutubeProbe(quic: Boolean): VpnReadinessProbe = prepareProbe { core ->
+        if (quic) core.prepareYoutubeQuicProbe(2_500)
+        else core.prepareReadinessCandidates("youtube-ru",
+            strings(listOf("https://redirector.googlevideo.com/generate_204")), 2_500)
+    }
+
+    private fun prepareProbe(prepare: (CommandServer) -> Measurement): VpnReadinessProbe {
         return try {
-            checkNotNull(core) { "vpn_core_not_running" }
-            val measurement = if (watchdog) core.prepareWatchdogCandidates(outbound, strings(targetUrls), timeoutMillis)
-                else core.prepareReadinessCandidates(outbound, strings(targetUrls), timeoutMillis)
+            val measurement = prepare(checkNotNull(server) { "vpn_core_not_running" })
             VpnReadinessProbe(
                 measure = { measureProbe { measurement.run() } },
                 cancel = measurement::cancel,
@@ -216,10 +225,11 @@ internal class VpnCoreController(
     }
 
     @Synchronized
-    override fun updateYoutubeEndpoint(config: String): Boolean = try {
+    override fun updateYoutubeEndpoint(config: String, force: Boolean): Boolean = try {
         val core = checkNotNull(server)
-        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(config.encodeToByteArray())
-        if (!youtubeEndpointDigest.contentEquals(digest)) {
+        val digest = endpointDigest(config)
+        if (force || !youtubeEndpointDigest.contentEquals(digest)) {
+            youtubeEndpointDigest = null
             core.updateYoutubeEndpoint(config)
             youtubeEndpointDigest = digest
         }
@@ -401,6 +411,10 @@ internal class VpnCoreController(
 
     companion object {
         private const val TAG = "NokiVpnCore"
+
+        private fun endpointDigest(config: String): ByteArray =
+            java.security.MessageDigest.getInstance("SHA-256").digest(config.encodeToByteArray())
+
         private var setupComplete = false
         private val diagnosticSequence = AtomicLong()
 

@@ -1,7 +1,6 @@
 package com.noki.vpn.ui
 
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.dp
 import com.noki.vpn.vpn.VpnRuntimeMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -9,17 +8,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AuthLayoutPolicyTest {
-    @Test
-    fun `keyboard shift is zero without IME`() {
-        assertEquals(0.dp, authKeyboardShift(800.dp, 0.dp, 700.dp))
-    }
-
-    @Test
-    fun `keyboard shift clears the full form even when its top scrolls offscreen`() {
-        assertEquals(205.dp, authKeyboardShift(800.dp, 300.dp, 700.dp))
-        assertEquals(0.dp, authKeyboardShift(800.dp, 300.dp, 400.dp))
-    }
-
     @Test
     fun `button surface keeps arbitrary color opaque`() {
         assertEquals(Color.Red, authButtonSurfaceColor(Color.Red))
@@ -92,14 +80,8 @@ class AuthLayoutPolicyTest {
     }
 
     @Test
-    fun `temporary vpn modal buttons are opaque only in simple mode`() {
-        assertEquals(
-            NokiBgSoft,
-            temporaryVpnModalButtonSurfaceColor(liveGlassEnabled = false),
-        )
-        assertEquals(
-            NokiBgSoft.copy(alpha = AuthBgLighterButtonSurfaceAlpha),
-            temporaryVpnModalButtonSurfaceColor(liveGlassEnabled = true),
-        )
+    fun `auth glass tints secondary surfaces but preserves primary contrast`() {
+        assertEquals(NokiBgLighter.copy(alpha = AuthBgLighterButtonSurfaceAlpha), authButtonSurfaceColor(NokiBgLighter))
+        assertEquals(NokiAccentPrimary, authButtonSurfaceColor(NokiAccentPrimary))
     }
 }

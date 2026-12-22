@@ -148,7 +148,76 @@ class RuWireGuardContractTest {
         }
     }
 
-    @Test fun releaseSendsTheAddressGenerationAndDeviceProofAndAcceptsAnAlreadyReleasedTuple() = runBlocking {
+    @Test fun replacingTheCachedRelayJournalsTheOldLeaseBeforeStop() = runBlocking {
+        withCachedEntry { context, repository, settings, _, entry ->
+            val cached = checkNotNull(repository.ruEntryForStop())
+            val key = cached.getString("public_key")
+            val old = RuWireGuardSessionJsonParser.parseEntryCredential(cached)
+            val next = old.copy(relayNodeId = "44444444-4444-4444-8444-444444444444")
+            repository.saveRuEntry("account", settings.backendDeviceId, key, old, emptyList())
+            assertTrue(repository.loadPendingRuEntryReleases().isEmpty())
+            repository.saveRuEntry("account", settings.backendDeviceId, key, next, emptyList())
+            val restored = SettingsRepository(context)
+            assertEquals(entry, restored.loadPendingRuEntryReleases().single().getString("relay_node_id"))
+            assertEquals(next.relayNodeId, restored.ruEntryForStop()!!.getString("relay_node_id"))
+            restored.stageRuEntryReleaseAfterStop(restored.ruEntryForStop())
+            assertEquals(setOf(entry, next.relayNodeId),
+                restored.loadPendingRuEntryReleases().map { it.getString("relay_node_id") }.toSet())
+        }
+    }
+
+    @Test fun renewalBindsTheExactLeaseAndAcceptsBothServerVersions() = runBlocking {
+        withCachedEntry { context, repository, settings, _, _ ->
+            val cached = checkNotNull(repository.ruEntryForStop())
+            val old = RuWireGuardSessionJsonParser.parseEntryCredential(cached)
+            for (generation in listOf(1L, 2L)) {
+                val client = OkHttpClient.Builder().addInterceptor { chain ->
+                    val request = chain.request()
+                    val json = when (request.url.encodedPath) {
+                        "/v1/devices/challenge" -> JSONObject().put("device_id", settings.backendDeviceId).put("nonce", "nonce-1234567890123456")
+                        "/v1/vpn/ru-entry" -> {
+                            assertEquals("10.240.1.2:1", request.header("X-Noki-Renew-Lease"))
+                            JSONObject(cached.toString()).put("lease_generation", generation)
+                        }
+                        else -> error("unexpected route")
+                    }
+                    Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                        .body(json.toString().toResponseBody("application/json".toMediaType())).build()
+                }.build()
+                val coordinator = com.noki.vpn.vpn.RuWireGuardConnectionCoordinator(context, repository,
+                    BackendApiClient(client, "https://api.example"), challengeSigner = { "signature" })
+                assertEquals(generation, coordinator.renew(settings, old).leaseGeneration)
+            }
+        }
+    }
+
+    @Test fun ambiguousReleaseRemainsQueuedUntilTheStoppedGenerationIsConfirmedInactive() = runBlocking {
+        withCachedEntry { _, repository, settings, _, _ ->
+            repository.stageRuEntryReleaseAfterStop(repository.ruEntryForStop())
+            var inactive = false
+            val client = OkHttpClient.Builder().addInterceptor { chain ->
+                val request = chain.request()
+                val json = when (request.url.encodedPath) {
+                    "/v1/devices/challenge" -> JSONObject().put("device_id", settings.backendDeviceId).put("nonce", "nonce-1234567890123456")
+                    "/v1/vpn/ru-entry/release" -> {
+                        assertEquals("1", request.header("X-Noki-Confirm-Inactive"))
+                        JSONObject().put("released", false).also { if (inactive) it.put("inactive", true) }
+                    }
+                    else -> error("unexpected route")
+                }
+                Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                    .body(json.toString().toResponseBody("application/json".toMediaType())).build()
+            }.build()
+            val api = BackendApiClient(client, "https://api.example")
+            assertFalse(com.noki.vpn.vpn.retryPendingRuEntryReleases(repository, api) { "signature" })
+            assertEquals(1, repository.loadPendingRuEntryReleases().size)
+            inactive = true
+            assertTrue(com.noki.vpn.vpn.retryPendingRuEntryReleases(repository, api) { "signature" })
+            assertTrue(repository.loadPendingRuEntryReleases().isEmpty())
+        }
+    }
+
+    @Test fun releaseSendsTheAddressGenerationAndDeviceProofAndRejectsAnAmbiguousAck() = runBlocking {
         withCachedEntry { _, repository, settings, _, _ ->
             val credential = RuWireGuardSessionJsonParser.parseEntryCredential(checkNotNull(repository.ruEntryForStop()))
             var sent: JSONObject? = null
@@ -158,8 +227,8 @@ class RuWireGuardContractTest {
                 Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
                     .body("{\"released\":false}".toResponseBody("application/json".toMediaType())).build()
             }.build()
-            BackendApiClient(client, "https://api.example").releaseRuEntry("access", settings.backendDeviceId,
-                settings.backendDeviceKey, "nonce", "signature", credential)
+            assertFalse(BackendApiClient(client, "https://api.example").releaseRuEntry("access", settings.backendDeviceId,
+                settings.backendDeviceKey, "nonce", "signature", credential))
             assertEquals("10.240.1.2", sent!!.getString("client_address"))
             assertEquals(1L, sent!!.getLong("lease_generation"))
             assertEquals(credential.publicKeyId, sent!!.getString("public_key_id"))
@@ -168,14 +237,36 @@ class RuWireGuardContractTest {
         }
     }
 
-    @Test fun cachedIngressRequiresTheSameAuthoritativeWireGuardEndpoint() = runBlocking {
-        for (advertised in listOf("203.0.113.5:51820", "203.0.113.9:51820", null)) withCachedEntry { context, repository, settings, exit, entry ->
+    @Test fun catalogFailureCannotRestoreAnEntryThatExpiredDuringTheRequest() = runBlocking {
+        withCachedEntry { context, repository, settings, _, _ ->
+            val credential = RuWireGuardSessionJsonParser.parseEntryCredential(checkNotNull(repository.ruEntryForStop()))
+            val now = java.util.concurrent.atomic.AtomicLong(credential.expiresAtEpochMillis - 500)
+            val client = OkHttpClient.Builder().addInterceptor { chain ->
+                assertEquals("/v1/vpn/ru-relays", chain.request().url.encodedPath)
+                now.set(credential.expiresAtEpochMillis)
+                throw java.io.IOException("offline")
+            }.build()
+            val coordinator = com.noki.vpn.vpn.RuWireGuardConnectionCoordinator(context, repository,
+                BackendApiClient(client, "https://api.example"), nowMillis = now::get)
+            val result = runCatching { coordinator.prepare(settings) }
+            result.getOrNull()?.privateKey?.fill(0)
+            assertTrue(result.exceptionOrNull() is java.io.IOException)
+        }
+    }
+
+    @Test fun cachedIngressRequiresTheSameAuthoritativeWireGuardEndpointAndAnUnexpiredLease() = runBlocking {
+        for ((advertised, expiresDuringRequest) in listOf(
+            "203.0.113.5:51820" to false, "203.0.113.5:51820" to true, "203.0.113.9:51820" to false, null to false,
+        )) withCachedEntry { context, repository, settings, exit, entry ->
             val pair = WireGuardKeyStore.android(context).getOrCreate()
             val publicKey = pair.publicKeyBase64().also { pair.privateKey.fill(0) }
             val cached = checkNotNull(repository.readRuEntry("account", settings.backendDeviceId, publicKey))
+            val expiry = Instant.parse(cached.getString("expires_at"))
+            val now = java.util.concurrent.atomic.AtomicLong(expiry.toEpochMilli() - 500)
             var enrollments = 0
             val client = OkHttpClient.Builder().addInterceptor { chain ->
                 val request = chain.request()
+                if (expiresDuringRequest) now.set(expiry.toEpochMilli())
                 val response = when (request.url.encodedPath) {
                     "/v1/vpn/ru-relays" -> JSONObject().put("route_version", 1).put("entry_node_id", JSONObject.NULL)
                         .put("exit_node_id", request.url.queryParameter("exit_node_id") ?: JSONObject.NULL)
@@ -186,6 +277,7 @@ class RuWireGuardContractTest {
                     "/v1/vpn/wireguard-keys" -> JSONObject().put("id", "55555555-5555-4555-8555-555555555555").put("public_key", publicKey)
                     "/v1/vpn/ru-entry" -> JSONObject(cached.toString()).also {
                         enrollments++
+                        it.put("expires_at", expiry.plusSeconds(120).toString())
                         it.getJSONObject("wireguard").put("endpoint", advertised ?: "203.0.113.9:51820")
                     }
                     else -> error("unexpected route")
@@ -195,9 +287,10 @@ class RuWireGuardContractTest {
             }.build()
             val prepared = com.noki.vpn.vpn.RuWireGuardConnectionCoordinator(context, repository,
                 BackendApiClient(client, "https://api.example", challengeSigner = { "signature" }),
-                challengeSigner = { "signature" }).prepare(settings)
+                challengeSigner = { "signature" }, nowMillis = now::get).prepare(settings)
             try {
-                assertEquals(if (advertised == "203.0.113.5:51820") 0 else 1, enrollments)
+                assertEquals(if (advertised == "203.0.113.5:51820" && !expiresDuringRequest) 0 else 1, enrollments)
+                assertTrue(prepared.credential.expiresAtEpochMillis > now.get())
                 assertEquals(advertised ?: "203.0.113.9:51820", prepared.credential.wireguard.endpoint)
             } finally { prepared.privateKey.fill(0) }
         }
@@ -220,6 +313,7 @@ class RuWireGuardContractTest {
         for (entryStatus in listOf(200, 503, 403, 429)) withCachedEntry { context, repository, settings, exit, entry ->
             val fresh = "44444444-4444-4444-8444-444444444444"
             val otherExit = "66666666-6666-4666-8666-666666666666"
+            val thirdExit = "77777777-7777-4777-8777-777777777777"
             val requests = mutableListOf<okhttp3.Request>()
             val attempts = mutableListOf<String>()
             val publicKey = WireGuardKeyStore.android(context).getOrCreate().let { pair ->
@@ -236,7 +330,8 @@ class RuWireGuardContractTest {
                             .put(JSONObject().put("id", exit).put("name", "NL").put("country_code", "NL")
                                 .put("probe_host", "exit-nl.example").put("probe_port", 443))
                             .put(JSONObject().put("id", otherExit).put("name", "LV")
-                                .put("country_code", "LV").put("probe_host", "exit-lv.example").put("probe_port", 443)))
+                                .put("country_code", "LV").put("probe_host", "exit-lv.example").put("probe_port", 443))
+                            .put(JSONObject().put("id", thirdExit).put("name", "DE").put("country_code", "DE")))
                         .put("relays", org.json.JSONArray().put(JSONObject().put("id", fresh).put("name", "Fresh").put("country_code", "RU")
                             .put("available", true).put("pair_ready", true).put("probe_host", "fresh.example").put("probe_port", 25001))
                             .put(JSONObject().put("id", entry).put("name", "Cached").put("country_code", "RU").put("available", true)
@@ -257,8 +352,9 @@ class RuWireGuardContractTest {
             }.build()
             val measuredHosts = java.util.concurrent.CopyOnWriteArrayList<String>()
             val sampler = ClientLatencySampler(tcpConnect = { host, _, _ -> measuredHosts += host; if (host == "fresh.example") 20 else 150 }, tcpAttempts = 1)
+            var draw = 0.0
             val coordinator = com.noki.vpn.vpn.RuWireGuardConnectionCoordinator(context, repository,
-                BackendApiClient(client, "https://api.example", challengeSigner = { "signature" }), sampler, { "signature" }, { 0.0 })
+                BackendApiClient(client, "https://api.example", challengeSigner = { "signature" }), sampler, { "signature" }, { draw })
             val result = runCatching { coordinator.prepare(settings) }
             assertEquals(listOf(fresh), attempts)
             assertEquals(setOf("fresh.example", "old.example"), measuredHosts.toSet())
@@ -267,7 +363,8 @@ class RuWireGuardContractTest {
             if (entryStatus in listOf(200, 503)) {
                 val prepared = result.getOrThrow()
                 assertEquals(if (entryStatus == 200) fresh else entry, prepared.credential.relayNodeId)
-                assertEquals(listOf(exit, otherExit), prepared.exitNodes.map { it.id })
+                assertEquals(if (entryStatus == 200) listOf(exit, otherExit) else listOf(exit, otherExit, thirdExit),
+                    prepared.exitNodes.map { it.id })
                 assertEquals(entryStatus == 200, prepared.enrolled)
                 prepared.privateKey.fill(0)
             } else assertEquals(entryStatus, (result.exceptionOrNull() as BackendException).statusCode)
@@ -280,6 +377,12 @@ class RuWireGuardContractTest {
                 assertEquals(listOf(fresh, entry), attempts)
                 assertEquals(entry, retried.credential.relayNodeId)
                 assertEquals(listOf(exit), retried.exitNodes.map { it.id })
+                // A new ranking puts the untried exit first. Spend the last pair on the other relay.
+                draw = 0.99
+                val finalPair = coordinator.prepare(settings, excludedPairs = setOf(fresh to exit, fresh to otherExit))
+                finalPair.privateKey.fill(0)
+                assertEquals(entry, finalPair.credential.relayNodeId)
+                assertEquals(listOf(thirdExit), finalPair.exitNodes.map { it.id })
             }
         }
     }

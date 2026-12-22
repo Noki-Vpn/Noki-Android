@@ -1,13 +1,16 @@
 package com.noki.vpn.ui
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -50,8 +53,6 @@ import com.styropyr0.prismal.depth.PrismalDepthInset
 import com.styropyr0.prismal.depth.PrismalDepthShadow
 import kotlin.math.roundToInt
 
-private val GlassSegmentStroke = Color(0xFF29404E)
-
 @Composable
 internal fun GlassSegmentedControl(
     labels: List<String>,
@@ -59,11 +60,7 @@ internal fun GlassSegmentedControl(
     onSelectedIndexChanged: (Int) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    containerColor: Color = Color(0xFF0D1B2A).copy(alpha = 0.5f),
-    activeSurfaceColor: Color = Color(0xFF132635).copy(alpha = 0.05f),
-    strokeColor: Color = GlassSegmentStroke,
-    selectedTextColor: Color = Color(0xFFF4FBFF),
-    inactiveTextColor: Color = Color(0xFF9FB6C5),
+    accented: Boolean = false,
     containerHeight: Dp = 60.dp,
     capsulePadding: Dp = 5.dp,
     activeBlur: Dp = 1.5.dp,
@@ -75,18 +72,24 @@ internal fun GlassSegmentedControl(
     depthEffectEnabled: Boolean = true,
     labelFontSize: TextUnit = TextUnit.Unspecified,
     labelLineHeight: TextUnit = TextUnit.Unspecified,
+    cornerRadius: Dp = containerHeight / 2,
 ) {
     require(labels.size >= 2) { "GlassSegmentedControl requires at least two labels." }
 
+    val containerColor = if (accented) NokiSegmentTrack else NokiBgLighter.copy(alpha = .80f)
+    val activeSurfaceColor = if (accented) NokiAccentPrimary else Color.White.copy(alpha = .065f)
+    val selectedTextColor = if (accented) NokiOnAccent else NokiTextPrimary
     val clampedSelectedIndex = selectedIndex.coerceIn(labels.indices)
     val currentOnSelectedIndexChanged by rememberUpdatedState(onSelectedIndexChanged)
     val interactionSource = remember { MutableInteractionSource() }
-    val textBackdrop = if (liveGlassEnabled) rememberPrismalGlassLayer() else null
+    val useLens = !accented && liveGlassEnabled && depthEffectEnabled && !isTelevision && android.os.Build.VERSION.SDK_INT >= 33
+    val textBackdrop = if (useLens) rememberPrismalGlassLayer() else null
     val animationScope = rememberCoroutineScope()
-    val capsuleShape = RoundedCornerShape(percent = 50)
+    val containerShape = RoundedCornerShape(cornerRadius)
+    val capsuleShape = RoundedCornerShape((cornerRadius - capsulePadding).coerceAtLeast(0.dp))
 
     BoxWithConstraints(
-        modifier = modifier.height(containerHeight),
+        modifier = modifier.height(containerHeight).selectableGroup(),
         contentAlignment = Alignment.CenterStart,
     ) {
         val density = LocalDensity.current
@@ -144,7 +147,6 @@ internal fun GlassSegmentedControl(
         val activeCapsuleOffsetPx = dampedDragAnimation.value * buttonStepPx
         val activeCapsuleWidth = with(density) { activeCapsuleWidthPx.toDp() }
         val activeCapsuleHeight = with(density) { activeCapsuleHeightPx.toDp() }
-        val segmentWidth = with(density) { activeCapsuleWidthPx.toDp() }
         val velocity = dampedDragAnimation.velocity / 10f
         val movingScaleX = 1f + (dampedDragAnimation.scaleX - 1f) * 0.34f
         val velocityScaleX =
@@ -181,13 +183,13 @@ internal fun GlassSegmentedControl(
                     textColor = overrideTextColor ?: if (index == clampedSelectedIndex) {
                         selectedTextColor
                     } else {
-                        inactiveTextColor
+                        NokiTextSecondary
                     },
                     fontSize = labelFontSize,
                     lineHeight = labelLineHeight,
                     modifier = Modifier
-                        .width(segmentWidth)
-                        .height(containerHeight)
+                        .width(activeCapsuleWidth)
+                        .fillMaxHeight()
                         .offset {
                             IntOffset(
                                 x = (segmentCenterXs[index] - activeCapsuleWidthPx / 2f)
@@ -196,8 +198,11 @@ internal fun GlassSegmentedControl(
                             )
                         }
                         .then(
-                            if (clickable && enabled) {
-                                Modifier.clickable(
+                            if (clickable) {
+                                Modifier.nokiFocus(containerShape).selectable(
+                                    selected = index == clampedSelectedIndex,
+                                    role = Role.Tab,
+                                    enabled = enabled,
                                     interactionSource = interactionSource,
                                     indication = null,
                                     onClick = { selectIndex(index) },
@@ -213,10 +218,10 @@ internal fun GlassSegmentedControl(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .clip(capsuleShape)
-                .background(glassSurfaceColor(containerColor, liveGlassEnabled), capsuleShape),
+                .clip(containerShape)
+                .background(glassSurfaceColor(containerColor, liveGlassEnabled), containerShape),
         ) {
-            if (liveGlassEnabled) {
+            if (useLens) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -229,7 +234,7 @@ internal fun GlassSegmentedControl(
                                 color = Color.Transparent,
                                 topLeft = Offset(scaledLeftPx, scaledTopPx),
                                 size = Size(scaledWidthPx, scaledHeightPx),
-                                cornerRadius = CornerRadius(scaledHeightPx / 2f, scaledHeightPx / 2f),
+                                cornerRadius = CornerRadius((cornerRadius - capsulePadding).toPx().coerceIn(0f, scaledHeightPx / 2f)),
                                 blendMode = BlendMode.Clear,
                             )
                         },
@@ -243,19 +248,14 @@ internal fun GlassSegmentedControl(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .clip(capsuleShape)
+                    .clip(containerShape)
+                    .clearAndSetSemantics {}
                     .alpha(0f)
                     .prismalGlassLayer(textBackdrop),
             ) {
                 LabelsContent(clickable = false)
             }
         }
-
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .border(BorderStroke(1.dp, strokeColor), capsuleShape),
-        )
 
         Box(
             modifier = Modifier
@@ -321,25 +321,21 @@ internal fun GlassSegmentedControl(
                                         scaleX = desiredScaleX
                                         scaleY = desiredScaleY
                                     }
-                                    .background(
-                                        glassSurfaceColor(
-                                            activeSurfaceColor.copy(alpha = 0.34f),
-                                            liveGlassEnabled,
-                                        ),
+                                    .nokiActionBackground(
+                                        activeSurfaceColor.compositeOver(glassSurfaceColor(containerColor, liveGlassEnabled)),
                                         capsuleShape,
                                     )
                             },
-                        )
-                        .border(BorderStroke(1.dp, strokeColor), capsuleShape),
+                        ),
                 )
             }
         }
 
-        if (!liveGlassEnabled) {
+        if (!useLens) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .clip(capsuleShape),
+                    .clip(containerShape),
             ) {
                 LabelsContent(clickable = true)
             }

@@ -1,61 +1,30 @@
 package com.noki.vpn.ui
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.PlatformTextStyle
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.styropyr0.prismal.sources.PrismalGlassLayer
-import com.styropyr0.prismal.sources.rememberPrismalGlassLayer
 import com.noki.vpn.AppUiState
 import com.noki.vpn.MainViewModel
+import com.noki.vpn.R
 import com.noki.vpn.data.AppLanguage
 import com.noki.vpn.data.DomainRulePolicy
+import com.styropyr0.prismal.sources.PrismalGlassLayer
 
 enum class SiteRulesMode {
     ALWAYS_ON,
@@ -83,18 +52,6 @@ internal fun siteRuleValidationError(
     }
 }
 
-private val SiteRulesBgBase = Color(0xFF07111A)
-private val SiteRulesBgSoft = Color(0xFF132635)
-private val SiteRulesTextPrimary = Color(0xFFF4FBFF)
-private val SiteRulesTextSecondary = Color(0xFF9FB6C5)
-private val SiteRulesTextMuted = Color(0xFF6E8797)
-private val SiteRulesAccent = Color(0xFF7AE7C7)
-private val SiteRulesDanger = Color(0xFFFF646B)
-private val SiteRulesStroke = Color(0xFF29404E)
-private val SiteRulesNoFontPaddingTextStyle = TextStyle(
-    platformStyle = PlatformTextStyle(includeFontPadding = false),
-)
-
 @Composable
 fun SiteRulesScreen(
     state: AppUiState,
@@ -109,268 +66,124 @@ fun SiteRulesScreen(
         SiteRulesMode.ALWAYS_ON -> state.advancedSettings.alwaysOnDomains
         SiteRulesMode.BYPASS -> state.advancedSettings.bypassDomains
     }
-    var input by rememberSaveable { mutableStateOf("") }
-    var editingDomain by rememberSaveable { mutableStateOf<String?>(null) }
-    var inputError by rememberSaveable { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(mode) {
+    var input by rememberSaveable(mode) { mutableStateOf("") }
+    var editingDomain by rememberSaveable(mode) { mutableStateOf<String?>(null) }
+    var inputError by rememberSaveable(mode) { mutableStateOf<String?>(null) }
+    val preset = DomainRulePolicy.RUSSIAN_RESOURCES_RULE
+    val hasPreset = mode == SiteRulesMode.BYPASS
+    val userRules = remember(domains, mode) { domains.filterNot { hasPreset && it == preset } }
+    val backdrop = sharedBackdrop.takeIf { liveGlassEnabled }
+    fun clearEditor() {
         input = ""
         editingDomain = null
         inputError = null
     }
-
-    CompositionLocalProvider(LocalTextStyle provides SiteRulesNoFontPaddingTextStyle) {
-        BoxWithConstraints(
-            modifier = Modifier
-                .fillMaxSize()
-                .then(if (showBackground) Modifier.background(SiteRulesBgBase) else Modifier)
-                .statusBarsPadding()
-                .imePadding(),
-        ) {
-            val metrics = nokiAdaptiveMetrics(maxWidth)
-            val headerTop = metrics.dp(58f)
-            val headerTitleLineHeight = metrics.dp(28.8f)
-            val headerGap = metrics.dp(3f)
-            val headerSubtitleLineHeight = metrics.dp(14.4f)
-            val headerToContentGap = metrics.dp(20f)
-            val contentTop = headerTop + headerTitleLineHeight + headerGap + headerSubtitleLineHeight + headerToContentGap
-            val contentHeight = (maxHeight - contentTop - metrics.dp(110f)).coerceAtLeast(0.dp)
-
-            if (showBackground) {
-                HomeBackground(liveGlassEnabled = liveGlassEnabled)
+    fun submit() {
+        val oldDomain = editingDomain
+        inputError = siteRuleValidationError(input, domains, oldDomain, language)
+        if (inputError != null) return
+        if (oldDomain == null) {
+            when (mode) {
+                SiteRulesMode.ALWAYS_ON -> viewModel.addAlwaysOnDomain(input)
+                SiteRulesMode.BYPASS -> viewModel.addBypassDomain(input)
             }
+        } else {
+            when (mode) {
+                SiteRulesMode.ALWAYS_ON -> viewModel.updateAlwaysOnDomain(oldDomain, input)
+                SiteRulesMode.BYPASS -> viewModel.updateBypassDomain(oldDomain, input)
+            }
+        }
+        clearEditor()
+    }
 
-            Box(modifier = Modifier.fillMaxSize()) {
-                SiteRulesText(
-                    text = titleForMode(language, mode),
-                    fontSize = 24f,
-                    lineHeight = 28.8f,
-                    color = SiteRulesTextPrimary,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier
-                        .offset(x = metrics.contentStart + metrics.dp(18f), y = headerTop)
-                        .width(metrics.dp(284f)),
-                )
-                SiteRulesText(
-                    text = subtitleForMode(language, mode),
-                    fontSize = 12f,
-                    lineHeight = 14.4f,
-                    color = SiteRulesTextSecondary,
-                    maxLines = 2,
-                    modifier = Modifier
-                        .offset(x = metrics.contentStart + metrics.dp(18f), y = headerTop + headerTitleLineHeight + headerGap)
-                        .width(metrics.dp(284f)),
-                )
-
-                Column(
-                    modifier = Modifier
-                        .offset(x = metrics.contentStart, y = contentTop)
-                        .width(metrics.contentWidth)
-                        .height(contentHeight),
-                    verticalArrangement = Arrangement.spacedBy(metrics.dp(12f)),
-                ) {
-                    SiteRulesEditorCard(
-                        value = input,
-                        editing = editingDomain != null,
-                        error = inputError,
-                        language = language,
-                        backdrop = sharedBackdrop,
-                        liveGlassEnabled = liveGlassEnabled,
-                        onValueChange = {
-                            input = it
-                            inputError = null
-                        },
-                        onCancel = {
-                            input = ""
-                            editingDomain = null
-                            inputError = null
-                        },
-                        onSubmit = {
-                            val oldDomain = editingDomain
-                            val error = siteRuleValidationError(
-                                value = input,
-                                domains = domains,
-                                editingDomain = oldDomain,
-                                language = language,
-                            )
-                            if (error != null) {
-                                inputError = error
-                            } else {
-                                if (oldDomain == null) {
-                                    when (mode) {
-                                        SiteRulesMode.ALWAYS_ON -> viewModel.addAlwaysOnDomain(input)
-                                        SiteRulesMode.BYPASS -> viewModel.addBypassDomain(input)
-                                    }
-                                } else {
-                                    when (mode) {
-                                        SiteRulesMode.ALWAYS_ON -> viewModel.updateAlwaysOnDomain(oldDomain, input)
-                                        SiteRulesMode.BYPASS -> viewModel.updateBypassDomain(oldDomain, input)
-                                    }
-                                }
-                                input = ""
-                                editingDomain = null
-                                inputError = null
-                            }
-                        },
-                    )
-
-                    LazyColumn(
-                        modifier = Modifier.fillMaxWidth().weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(metrics.dp(9f)),
-                    ) {
-                        if (domains.isEmpty() && mode != SiteRulesMode.BYPASS) {
-                            item(contentType = "site-rule-empty") {
-                                SiteRulesEmptyCard(
-                                    language = language,
-                                    backdrop = sharedBackdrop,
-                                    liveGlassEnabled = liveGlassEnabled,
-                                )
-                            }
+    BoxWithConstraints(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
+        val tv = isTelevision && maxWidth >= 720.dp
+        val metrics = primaryMetrics(if (tv) maxWidth / 2 else maxWidth)
+        if (showBackground) HomeBackground(liveGlassEnabled)
+        val add = tr(language, "Добавить домен", "Add domain")
+        val placeholder = tr(language, "Введите домен", "Enter a domain")
+        @Composable fun ColumnScope.Editor() {
+            NokiHeader(titleForMode(language, mode), viewModel::goBack)
+            Text(subtitleForMode(language, mode), color = NokiTextSecondary,
+                fontSize = 14.sp, lineHeight = 20.sp)
+            Text(tr(language, "Новый домен", "New domain"), color = NokiTextSecondary, fontSize = 13.sp)
+            AuthInputField(if (editingDomain == null) input else "", { input = it; inputError = null },
+                placeholder, KeyboardType.Uri, Modifier.fillMaxWidth().height(56.dp))
+            if (editingDomain == null) inputError?.let {
+                Text(it, Modifier.padding(top = 6.dp), color = NokiError, fontSize = 13.sp)
+            }
+            NokiActionButton(add, ::submit)
+        }
+        @Composable fun Rules(modifier: Modifier) {
+            LazyColumn(
+                modifier,
+                contentPadding = PaddingValues(top = 8.dp, bottom = metrics.bottomNavigationSpace + 20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                if (!tv) item {
+                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) { Editor() }
+                }
+                if (userRules.isEmpty() && !hasPreset) {
+                    item {
+                        Column(Modifier.fillMaxWidth().padding(vertical = 72.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Icon(painterResource(R.drawable.settings_advanced_icon), null,
+                                Modifier.size(48.dp).background(NokiAccentPrimary.copy(alpha = .14f), RoundedCornerShape(16.dp))
+                                    .padding(12.dp), tint = NokiTextPrimary)
+                            Text(tr(language, "Правил пока нет", "No rules yet"), color = NokiTextPrimary, fontSize = 18.sp)
+                            Text(tr(language, "Добавьте домен в поле выше.", "Enter a domain above."),
+                                color = NokiTextSecondary, fontSize = 14.sp)
                         }
-                        if (mode == SiteRulesMode.BYPASS) {
-                            item(key = DomainRulePolicy.RUSSIAN_RESOURCES_RULE, contentType = "site-rule-row") {
-                                SiteRuleRow(
-                                    domain = DomainRulePolicy.RUSSIAN_RESOURCES_RULE,
-                                    language = language,
-                                    backdrop = sharedBackdrop,
-                                    liveGlassEnabled = liveGlassEnabled,
-                                    russianResourcesEnabled = DomainRulePolicy.RUSSIAN_RESOURCES_RULE in domains,
-                                    onEdit = {},
-                                    onDelete = {
-                                        if (DomainRulePolicy.RUSSIAN_RESOURCES_RULE in domains) {
-                                            viewModel.removeBypassDomain(DomainRulePolicy.RUSSIAN_RESOURCES_RULE)
-                                        } else {
-                                            viewModel.addBypassDomain(DomainRulePolicy.RUSSIAN_RESOURCES_RULE)
-                                        }
-                                    },
-                                )
-                            }
-                        }
-                        items(
-                            items = domains.filterNot { mode == SiteRulesMode.BYPASS && it == DomainRulePolicy.RUSSIAN_RESOURCES_RULE },
-                            key = { it },
-                            contentType = { "site-rule-row" },
-                        ) { domain ->
-                            SiteRuleRow(
-                                domain = domain,
-                                language = language,
-                                backdrop = sharedBackdrop,
-                                liveGlassEnabled = liveGlassEnabled,
-                                onEdit = {
-                                    input = domain
-                                    editingDomain = domain
-                                    inputError = null
-                                },
-                                onDelete = {
-                                    when (mode) {
-                                        SiteRulesMode.ALWAYS_ON -> viewModel.removeAlwaysOnDomain(domain)
-                                        SiteRulesMode.BYPASS -> viewModel.removeBypassDomain(domain)
-                                    }
-                                    if (editingDomain == domain) {
-                                        input = ""
-                                        editingDomain = null
-                                        inputError = null
-                                    }
-                                },
-                            )
+                    }
+                } else {
+                    item {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp)) {
+                            Text(tr(language, "Правила пользователя", "Custom rules"), Modifier.weight(1f),
+                                color = NokiTextSecondary, fontSize = 14.sp)
+                            Text("${userRules.size} ${domainLabel(language, userRules.size)}",
+                                color = NokiAccentPrimary, fontSize = 13.sp)
                         }
                     }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SiteRulesEditorCard(
-    value: String,
-    editing: Boolean,
-    error: String?,
-    language: AppLanguage,
-    backdrop: PrismalGlassLayer?,
-    liveGlassEnabled: Boolean,
-    onValueChange: (String) -> Unit,
-    onCancel: () -> Unit,
-    onSubmit: () -> Unit,
-) {
-    val metrics = nokiAdaptiveMetrics(LocalConfiguration.current.screenWidthDp.dp)
-    SiteRulesCard(
-        backdrop = backdrop,
-        liveGlassEnabled = liveGlassEnabled,
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(
-                when {
-                    error != null && editing -> metrics.dp(190f)
-                    error != null -> metrics.dp(176f)
-                    editing -> metrics.dp(164f)
-                    else -> metrics.dp(150f)
-                },
-            ),
-    ) { panelBackdrop ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(metrics.dp(14f)),
-            verticalArrangement = Arrangement.spacedBy(metrics.dp(10f)),
-        ) {
-            SiteRulesText(
-                text = if (editing) {
-                    tr(language, "Редактировать домен", "Edit domain")
-                } else {
-                    tr(language, "Добавить домен", "Add domain")
-                },
-                fontSize = 16f,
-                lineHeight = 19.2f,
-                color = SiteRulesTextPrimary,
-                fontWeight = FontWeight.Normal,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            SiteRulesInput(
-                value = value,
-                onValueChange = onValueChange,
-                placeholder = tr(language, "example.com", "example.com"),
-            )
-            error?.let {
-                SiteRulesText(
-                    text = it,
-                    fontSize = 11.5f,
-                    lineHeight = 13.8f,
-                    color = SiteRulesDanger,
-                    maxLines = 2,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(metrics.dp(9f)),
-            ) {
-                if (editing) {
-                    AdvancedSmallButton(
-                        text = tr(language, "Отмена", "Cancel"),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(metrics.dp(NokiUiKitPolicy.settingsInlineActionHeightDp)),
-                        fontSize = 13f,
-                        cornerRadius = metrics.dp(18f),
-                        backdrop = panelBackdrop,
-                        liveGlassEnabled = liveGlassEnabled,
-                        glassEnabled = true,
-                        onClick = onCancel,
+                if (hasPreset) item(key = preset) {
+                    SiteRuleRow(preset, language, backdrop, liveGlassEnabled, preset in domains, {}, {
+                        if (preset in domains) viewModel.removeBypassDomain(preset) else viewModel.addBypassDomain(preset)
+                    })
+                }
+                items(userRules, key = { it }) { domain ->
+                    SiteRuleRow(domain, language, backdrop, liveGlassEnabled,
+                        onEdit = { editingDomain = domain; input = domain; inputError = null },
+                        onDelete = {
+                            when (mode) {
+                                SiteRulesMode.ALWAYS_ON -> viewModel.removeAlwaysOnDomain(domain)
+                                SiteRulesMode.BYPASS -> viewModel.removeBypassDomain(domain)
+                            }
+                            if (editingDomain == domain) clearEditor()
+                        },
                     )
                 }
-                AdvancedSmallButton(
-                    text = tr(language, "Сохранить", "Save"),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(metrics.dp(NokiUiKitPolicy.settingsInlineActionHeightDp)),
-                    fontSize = 13f,
-                    cornerRadius = metrics.dp(18f),
-                    backdrop = panelBackdrop,
-                    liveGlassEnabled = liveGlassEnabled,
-                    glassEnabled = true,
-                    onClick = onSubmit,
-                )
+            }
+        }
+        if (tv) {
+            Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(top = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)) { Editor() }
+                Rules(Modifier.weight(1f).padding(top = 58.dp))
+            }
+        } else {
+            Rules(Modifier.align(Alignment.TopCenter).width(metrics.contentWidth))
+        }
+        if (editingDomain != null) {
+            NokiSheet(tr(language, "Редактировать домен", "Edit domain"), language, ::clearEditor) {
+                Text(tr(language, "Домен", "Domain"), color = NokiTextSecondary, fontSize = 13.sp)
+                AuthInputField(input, { input = it; inputError = null }, placeholder, KeyboardType.Uri,
+                    Modifier.fillMaxWidth().height(56.dp))
+                inputError?.let { Text(it, color = NokiError, fontSize = 13.sp) }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SettingsDialogButton(tr(language, "Отмена", "Cancel"), 1f, false, Modifier.weight(1f), onClick = ::clearEditor)
+                    SettingsDialogButton(tr(language, "Сохранить", "Save"), 1f, false, Modifier.weight(1f),
+                        primary = true, onClick = ::submit)
+                }
             }
         }
     }
@@ -386,249 +199,29 @@ internal fun SiteRuleRow(
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    val metrics = nokiAdaptiveMetrics(LocalConfiguration.current.screenWidthDp.dp)
-    val russianResources = russianResourcesEnabled != null && domain == DomainRulePolicy.RUSSIAN_RESOURCES_RULE
-    SiteRulesCard(
-        backdrop = backdrop,
-        liveGlassEnabled = liveGlassEnabled,
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(metrics.dp(64f)),
-    ) { _ ->
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = metrics.dp(14f)),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            AdvancedFittingText(
-                text = if (russianResources) tr(language, "Российские ресурсы", "Russian resources") else domain,
-                fontSize = 15f,
-                lineHeight = 18f,
-                minFontSize = 10f,
-                color = SiteRulesTextPrimary,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f).padding(end = metrics.dp(8f)),
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(metrics.dp(7f))) {
-                if (russianResources) {
-                    SiteRulesButton(
-                        text = if (russianResourcesEnabled == true) "on" else "off",
-                        danger = russianResourcesEnabled != true,
-                        active = russianResourcesEnabled == true,
-                        modifier = Modifier.width(metrics.dp(54f)).height(metrics.dp(40f)),
-                        onClick = onDelete,
-                    )
-                } else {
-                    SiteRulesButton(
-                        text = tr(language, "Изм.", "Edit"),
-                        modifier = Modifier.width(metrics.dp(46f)).height(metrics.dp(40f)),
-                        onClick = onEdit,
-                    )
-                    SiteRulesButton(
-                        text = tr(language, "Удалить", "Delete"),
-                        danger = true,
-                        modifier = Modifier.width(metrics.dp(65f)).height(metrics.dp(40f)),
-                        onClick = onDelete,
-                    )
+    val builtin = russianResourcesEnabled != null && domain == DomainRulePolicy.RUSSIAN_RESOURCES_RULE
+    NokiPanel(backdrop = backdrop.takeIf { liveGlassEnabled }) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(if (builtin) tr(language, "Российские ресурсы", "Russian resources") else domain,
+                    color = NokiTextPrimary, fontSize = 16.sp, lineHeight = 21.sp)
+                if (builtin && russianResourcesEnabled == true) {
+                    Text(tr(language, "Всегда напрямую", "Always direct"), color = NokiTextSecondary, fontSize = 12.sp)
+                }
+            }
+            if (builtin) {
+                NokiLiquidToggle(russianResourcesEnabled == true, { onDelete() }, backdrop, liveGlassEnabled,
+                    modifier = Modifier.padding(horizontal = 8.dp))
+            } else {
+                TextButton(onClick = onEdit) { Text(tr(language, "Изм.", "Edit"), color = NokiAccentPrimary) }
+                IconButton(onClick = onDelete) {
+                    Icon(painterResource(R.drawable.personalization_avatar_delete_icon),
+                        tr(language, "Удалить", "Delete"), Modifier.size(20.dp), tint = NokiError)
                 }
             }
         }
     }
-}
-
-@Composable
-private fun SiteRulesEmptyCard(
-    language: AppLanguage,
-    backdrop: PrismalGlassLayer?,
-    liveGlassEnabled: Boolean,
-) {
-    val metrics = nokiAdaptiveMetrics(LocalConfiguration.current.screenWidthDp.dp)
-    SiteRulesCard(
-        backdrop = backdrop,
-        liveGlassEnabled = liveGlassEnabled,
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(metrics.dp(76f)),
-    ) { _ ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(metrics.dp(15f)),
-            verticalArrangement = Arrangement.spacedBy(metrics.dp(3f), Alignment.CenterVertically),
-        ) {
-            SiteRulesText(
-                text = tr(language, "Правил пока нет", "No rules yet"),
-                fontSize = 14f,
-                lineHeight = 16.8f,
-                color = SiteRulesTextPrimary,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            SiteRulesText(
-                text = tr(language, "Добавьте домен выше, чтобы он попал в список.", "Add a domain above to create a rule."),
-                fontSize = 10.5f,
-                lineHeight = 12.6f,
-                color = SiteRulesTextSecondary,
-                maxLines = 2,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-    }
-}
-
-@Composable
-private fun SiteRulesInput(
-    value: String,
-    onValueChange: (String) -> Unit,
-    placeholder: String,
-) {
-    val metrics = nokiAdaptiveMetrics(LocalConfiguration.current.screenWidthDp.dp)
-    val shape = RoundedCornerShape(metrics.dp(15f))
-    BasicTextField(
-        value = value,
-        onValueChange = onValueChange,
-        singleLine = true,
-        cursorBrush = SolidColor(SiteRulesAccent),
-        textStyle = TextStyle(
-            color = SiteRulesTextPrimary,
-            fontFamily = ManropeFontFamily,
-            fontSize = metrics.sp(12f),
-            lineHeight = metrics.sp(14.5f),
-            platformStyle = PlatformTextStyle(includeFontPadding = false),
-        ),
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(metrics.dp(38f))
-            .clip(shape)
-            .background(SiteRulesBgSoft, shape)
-            .padding(horizontal = metrics.dp(14f)),
-        decorationBox = { innerTextField ->
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                if (value.isBlank()) {
-                    SiteRulesText(
-                        text = placeholder,
-                        fontSize = 14f,
-                        lineHeight = 16.8f,
-                        color = SiteRulesTextMuted,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                innerTextField()
-            }
-        },
-    )
-}
-
-@Composable
-private fun SiteRulesCard(
-    backdrop: PrismalGlassLayer?,
-    liveGlassEnabled: Boolean,
-    modifier: Modifier,
-    content: @Composable (PrismalGlassLayer) -> Unit,
-) {
-    val panelBackdrop = rememberPrismalGlassLayer()
-    AdvancedPanelSurface(
-        backdrop = backdrop,
-        liveGlassEnabled = liveGlassEnabled,
-        nestedGlassSource = panelBackdrop,
-        modifier = modifier,
-    ) {
-        Box(
-            modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            content(panelBackdrop)
-        }
-    }
-}
-
-@Composable
-private fun SiteRulesButton(
-    text: String,
-    modifier: Modifier,
-    danger: Boolean = false,
-    active: Boolean = false,
-    onClick: () -> Unit,
-) {
-    val metrics = nokiAdaptiveMetrics(LocalConfiguration.current.screenWidthDp.dp)
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(
-        targetValue = if (pressed) 0.985f else 1f,
-        animationSpec = spring(
-            dampingRatio = 0.72f,
-            stiffness = 520f,
-        ),
-        label = "SiteRulesButtonScale",
-    )
-    val shape = RoundedCornerShape(metrics.dp(14f))
-    val color = when {
-        danger -> SiteRulesDanger
-        active -> SiteRulesAccent
-        else -> SiteRulesBgSoft
-    }
-    val backgroundAlpha = if (danger) 0.16f else if (active) 0.16f else 1f
-    val textColor = if (danger) SiteRulesDanger else if (active) SiteRulesAccent else SiteRulesTextPrimary
-    Box(
-        modifier = modifier
-            .graphicsLayer {
-                scaleX = pressScale
-                scaleY = pressScale
-            }
-            .clip(shape)
-            .background(color.copy(alpha = backgroundAlpha), shape)
-            .border(BorderStroke(1.dp, color.copy(alpha = 0.55f)), shape)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        SiteRulesText(
-            text = text,
-            fontSize = 13f,
-            lineHeight = 15.6f,
-            color = textColor,
-            fontWeight = FontWeight.SemiBold,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(),
-        )
-    }
-}
-
-@Composable
-private fun SiteRulesText(
-    text: String,
-    fontSize: Float,
-    lineHeight: Float,
-    color: Color,
-    modifier: Modifier,
-    fontWeight: FontWeight = FontWeight.Normal,
-    textAlign: TextAlign = TextAlign.Start,
-    maxLines: Int = 1,
-) {
-    val configuration = LocalConfiguration.current
-    val density = LocalDensity.current
-    val contentScale = nokiAdaptiveMetrics(configuration.screenWidthDp.dp).contentScale
-    Text(
-        text = text,
-        color = color,
-        fontFamily = ManropeFontFamily,
-        fontWeight = fontWeight,
-        fontSize = (fontSize * contentScale / density.fontScale).sp,
-        lineHeight = (lineHeight * contentScale / density.fontScale).sp,
-        textAlign = textAlign,
-        maxLines = maxLines,
-        overflow = TextOverflow.Ellipsis,
-        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
-        modifier = modifier,
-    )
 }
 
 private fun titleForMode(language: AppLanguage, mode: SiteRulesMode): String {

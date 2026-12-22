@@ -31,6 +31,21 @@ internal fun youtubeAccessFixture(status: String = "ready", expiresAt: Long = Sy
         } }
 
 class BackendYoutubeAccessContractTest {
+    @Test fun dualStackRequiresBothTheAssignedAddressAndRoute() {
+        val wg = youtubeAccessFixture().getJSONObject("wireguard")
+        fun parse() = RuWireGuardSessionJsonParser.parseConfig(wg)
+        assertNull(parse().addressV6)
+        val assigned = "fd4e:6f6b:6900::af1:2/128"
+        wg.put("address_v6", assigned)
+        assertThrows(IllegalArgumentException::class.java) { parse() }
+        wg.getJSONArray("allowed_ips").put("::/0")
+        assertEquals(assigned, parse().addressV6)
+        wg.put("address_v6", "fd4e:6f6b:6900::af1:3/128")
+        assertThrows(IllegalArgumentException::class.java) { parse() }
+        wg.remove("address_v6")
+        assertThrows(IllegalArgumentException::class.java) { parse() }
+    }
+
     @Test fun wireGuardRegistrationCannotOverwriteAnOutstandingDeviceChallenge() = runBlocking {
         val held = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
@@ -137,6 +152,7 @@ class BackendYoutubeAccessContractTest {
         assertEquals(listOf("POST", "GET", "POST"), admissions.map { it.method })
         admissions.forEachIndexed { index, request ->
             assertNull(request.header("X-Youtube-Transport"))
+            assertEquals("1", request.header("X-Noki-Dual-Stack"))
             assertEquals("Bearer access", request.header("Authorization"))
             assertEquals("device", request.header("X-Device-Id"))
             assertEquals("key", request.header("X-Device-Key"))

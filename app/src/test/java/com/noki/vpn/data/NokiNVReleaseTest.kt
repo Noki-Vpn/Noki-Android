@@ -110,11 +110,18 @@ class NokiNVReleaseTest {
         )
         assertTrue(preparer.prepare(VpnPreparationStrategy.CachedFirst) is VpnConnectionPreparer.Outcome.Success)
         assertEquals(2, attempts)
-        stored = stored.copy(profile = hyProfile, advancedSettings = stored.advancedSettings.copy(protocol = VpnProtocol.TLS,
+        stored = stored.copy(profile = hyProfile,
+            userProfile = stored.userProfile.copy(serverSelectionMode = ServerSelectionMode.SERVER, selectedNodeId = "lv1"),
+            advancedSettings = stored.advancedSettings.copy(protocol = VpnProtocol.TLS,
             endpointSelectionMode = EndpointSelectionMode.MANUAL,
             manualEndpointGroupKey = EndpointGroupPolicy.groupKey(hy)))
         assertTrue(preparer.prepare(VpnPreparationStrategy.CachedFirst) is VpnConnectionPreparer.Outcome.Success)
         assertEquals(2, attempts)
+        // Pinning the transport alone still allows a different server in the selected country.
+        stored = stored.copy(userProfile = stored.userProfile.copy(
+            serverSelectionMode = ServerSelectionMode.COUNTRY, selectedNodeId = ""))
+        assertTrue(preparer.prepare(VpnPreparationStrategy.CachedFirst) is VpnConnectionPreparer.Outcome.Success)
+        assertEquals(3, attempts)
     }
 
     @Test fun autoRanksByHealthAndLatencyWithoutNokiNVPreferenceAndRespectsCooldown() {

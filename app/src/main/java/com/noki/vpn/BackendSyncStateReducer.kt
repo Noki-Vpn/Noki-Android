@@ -4,6 +4,7 @@ import com.noki.vpn.data.DeviceSession
 import com.noki.vpn.data.PlanSummary
 import com.noki.vpn.data.ServerLocation
 import com.noki.vpn.data.RuForeignNode
+import com.noki.vpn.data.StoredSettings
 import com.noki.vpn.data.UserProfile
 import com.noki.vpn.data.VlessProfile
 import com.noki.vpn.data.VpnConnectionState
@@ -68,10 +69,31 @@ internal class BackendSyncRequestTracker {
 }
 
 internal object BackendSyncStateReducer {
+    private fun UserProfile.withRouteFrom(current: UserProfile): UserProfile = copy(
+        selectedCountryCode = current.selectedCountryCode,
+        serverSelectionMode = current.serverSelectionMode,
+        selectedNodeId = current.selectedNodeId,
+        selectedServerCode = current.selectedServerCode,
+        actualCountryCode = current.actualCountryCode,
+    )
+
+    fun mergeAccount(latest: StoredSettings, state: AppUiState, deviceId: String): StoredSettings {
+        if (latest.backendDeviceId != deviceId ||
+            (latest.userProfile.backendUserId.isNotBlank() &&
+                latest.userProfile.backendUserId != state.userProfile.backendUserId)
+        ) return latest
+        // The service can commit a new route before its CONNECTED event reaches the UI.
+        return latest.copy(
+            userProfile = state.userProfile.withRouteFrom(latest.userProfile),
+            backendDeviceAccessRole = state.currentDeviceAccessRole.ifBlank { latest.backendDeviceAccessRole },
+        )
+    }
+
     fun apply(
         latest: AppUiState,
         patch: BackendSyncPatch,
         preserveAndroidUpdate: Boolean = false,
+        requested: AppUiState = latest,
     ): AppUiState {
         val androidUpdate = if (
             preserveAndroidUpdate ||
@@ -82,18 +104,17 @@ internal object BackendSyncStateReducer {
         } else {
             patch.androidUpdate
         }.retainRequirement(latest.androidUpdate).retainRequirement(patch.androidUpdate)
-        val connected = latest.connectionState == VpnConnectionState.CONNECTED
+        val preserveRoute = latest.connectionState == VpnConnectionState.CONNECTED ||
+            latest.connectionState == VpnConnectionState.CONNECTING ||
+            runtimeSettingsSyncKey(requested) != runtimeSettingsSyncKey(latest)
         return latest.copy(
             isAuthenticated = true,
-            userProfile = if (connected) patch.userProfile.copy(
-                selectedServerCode = latest.userProfile.selectedServerCode,
-                actualCountryCode = latest.userProfile.actualCountryCode,
-            ) else patch.userProfile,
+            userProfile = if (preserveRoute) patch.userProfile.withRouteFrom(latest.userProfile) else patch.userProfile,
             devices = patch.devices,
             locations = patch.locations,
             ruForeignNodes = patch.ruForeignNodes,
             plans = patch.plans,
-            profile = if (connected) latest.profile else patch.profile,
+            profile = if (preserveRoute) latest.profile else patch.profile,
             currentDeviceAccessRole = patch.currentDeviceAccessRole,
             isAndroidUpdateAvailable = androidUpdate.update != null,
             androidUpdate = androidUpdate,

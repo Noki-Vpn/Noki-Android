@@ -4,10 +4,19 @@ import com.noki.vpn.data.AppLanguage
 import com.noki.vpn.data.AuthRefreshRejectedException
 import com.noki.vpn.data.BackendDevice
 import com.noki.vpn.data.BackendException
+import com.noki.vpn.data.BackendInviteAcceptPayload
 import com.noki.vpn.data.AndroidDeviceInfo
 import com.noki.vpn.data.BootstrapStateMapper
 import com.noki.vpn.data.DeviceActionCoordinator
 import com.noki.vpn.data.DeviceIdentity
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.IOException
 
 internal fun AppUiRuntime.updateInviteDeviceCode(value: String) {
     if (uiState.inviteDeviceForm.isLoading || sessionOperationJob != null) return
@@ -77,35 +86,10 @@ internal fun AppUiRuntime.createDeviceInvite() {
 }
 
 internal fun AppUiRuntime.acceptDeviceInvite() {
-    acceptDeviceInviteCode(uiState.inviteDeviceForm.inviteCode)
-}
-
-internal fun AppUiRuntime.acceptScannedInviteCode(rawValue: String) {
-    if (
-        uiState.inviteDeviceForm.isLoading ||
-        sessionOperationJob != null ||
-        telegramAuthPurposeState.currentAttemptId != null
-    ) {
-        return
-    }
-    val code = InviteCodeFormatter.extract(rawValue)
-    val nextStack = if (uiState.currentDestination == AppDestination.INVITE_QR_SCANNER && uiState.screenStack.size > 1) {
-        uiState.screenStack.dropLast(1)
-    } else {
-        uiState.screenStack
-    }
-    uiState = uiState.copy(
-        inviteDeviceForm = uiState.inviteDeviceForm.copy(inviteCode = code),
-        screenStack = nextStack,
-    )
-    acceptDeviceInviteCode(code)
-}
-
-internal fun AppUiRuntime.acceptDeviceInviteCode(rawInviteCode: String) {
     val form = uiState.inviteDeviceForm
-    if (form.isLoading || sessionOperationJob != null || telegramAuthPurposeState.currentAttemptId != null) return
+    if (uiState.isAuthenticated || form.isLoading || sessionOperationJob != null || telegramAuthPurposeState.currentAttemptId != null) return
     val language = uiState.personalizationSettings.language
-    val inviteCode = InviteCodeFormatter.format(rawInviteCode)
+    val inviteCode = InviteCodeFormatter.format(form.inviteCode)
     if (inviteCode.length < 6) {
         uiState = uiState.copy(
             inviteDeviceForm = form.copy(
@@ -136,26 +120,7 @@ internal fun AppUiRuntime.acceptDeviceInviteCode(rawInviteCode: String) {
                 !uiState.isAuthenticated &&
                 uiState.inviteDeviceForm.inviteCode == inviteCode
         },
-        onSuccess = { accepted ->
-            vpnCommands.stopAndRevokeTemporary()
-            authSessionCoordinator.commit(accepted.tokens)
-            backendDeviceId = accepted.device.id
-            backendDeviceKey = accepted.device.deviceKey
-            backendDeviceAccessRole = accepted.device.accessRole.ifBlank { "invited" }
-            syncedDevices = listOf(accepted.device)
-            val preparedState = uiState.copy(
-                isAuthenticated = true,
-                inviteDeviceForm = InviteDeviceFormState(),
-                screenStack = listOf(AppDestination.HOME),
-                currentDeviceAccessRole = backendDeviceAccessRole,
-                inlineMessage = tr(language, "Устройство подключено", "Device connected"),
-            )
-            persistDeviceSession()
-            applyAndPersist(preparedState)
-            startAppNotificationPolling()
-            syncFcmTokenIfAvailable()
-            launchBackendRefresh(BackendRefreshTrigger.Initial)
-        },
+        onSuccess = this::completeDeviceInvite,
         onFailure = { error ->
             uiState = uiState.copy(
                 inviteDeviceForm = uiState.inviteDeviceForm.copy(
@@ -165,6 +130,156 @@ internal fun AppUiRuntime.acceptDeviceInviteCode(rawInviteCode: String) {
             )
         },
     )
+}
+
+private fun AppUiRuntime.completeDeviceInvite(accepted: BackendInviteAcceptPayload) {
+    vpnCommands.stopAndRevokeTemporary()
+    authSessionCoordinator.commit(accepted.tokens)
+    backendDeviceId = accepted.device.id
+    backendDeviceKey = accepted.device.deviceKey
+    backendDeviceAccessRole = accepted.device.accessRole.ifBlank { "invited" }
+    syncedDevices = listOf(accepted.device)
+    val preparedState = uiState.copy(
+        isAuthenticated = true,
+        inviteDeviceForm = InviteDeviceFormState(),
+        screenStack = listOf(AppDestination.HOME),
+        currentDeviceAccessRole = backendDeviceAccessRole,
+        inlineMessage = tr(uiState.personalizationSettings.language, "Устройство подключено", "Device connected"),
+    )
+    persistDeviceSession()
+    applyAndPersist(preparedState)
+    startAppNotificationPolling()
+    syncFcmTokenIfAvailable()
+    launchBackendRefresh(BackendRefreshTrigger.Initial)
+}
+
+// The foreground QR tab owns this coroutine. Leaving it discards the private secret.
+internal suspend fun AppUiRuntime.waitForDevicePairing(onReady: (String) -> Unit): String? {
+    fun canSignIn() = !uiState.isAuthenticated && uiState.currentDestination == AppDestination.INVITE_DEVICE &&
+        sessionOperationJob == null && telegramAuthPurposeState.currentAttemptId == null
+    if (!canSignIn()) return null
+    val owner = beginDeviceWorkflow()
+    val language = uiState.personalizationSettings.language
+    try {
+        val deviceKey = backendDeviceKey.ifBlank { null }
+        val deviceId = backendDeviceId.ifBlank { null }
+        val pairing = withContext(Dispatchers.IO) {
+            backendApi.startDevicePairing(deviceKey, deviceId, AndroidDeviceInfo.deviceName(),
+                DeviceIdentity.publicKeyBase64(), DeviceIdentity.deviceClaims(application))
+        }
+        if (!canSignIn() || !deviceWorkflow.accepts(owner)) return null
+        onReady(pairing.id)
+        val deadline = android.os.SystemClock.elapsedRealtime() + 180_000L
+        do {
+            delay(3_000)
+            if (!canSignIn() || !deviceWorkflow.accepts(owner)) return null
+            val accepted = try {
+                backendApi.pollDevicePairing(pairing)
+            } catch (_: IOException) {
+                // A short interruption should not invalidate the QR on the other screen.
+                continue
+            } ?: continue
+            currentCoroutineContext().ensureActive()
+            if (canSignIn() && deviceWorkflow.accepts(owner)) completeDeviceInvite(accepted)
+            return null
+        } while (android.os.SystemClock.elapsedRealtime() < deadline)
+        return tr(language, "Срок действия QR-кода истёк", "QR code expired")
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        return pairingError(language, error)
+    }
+}
+
+private fun AppUiRuntime.pairingError(language: AppLanguage, error: Throwable): String = when {
+    error is BackendException && error.statusCode in setOf(404, 410) ->
+        tr(language, "QR-код недействителен или истёк", "Invalid or expired QR code")
+    error is BackendException && error.statusCode == 409 && error.message.contains("already linked", true) ->
+        tr(language, "Устройство уже привязано", "Device is already linked")
+    error is BackendException && error.statusCode == 409 && error.message.contains("QR code", true) ->
+        tr(language, "QR-код уже использован или истёк", "QR code expired or already used")
+    error is BackendException && error.statusCode == 429 ->
+        tr(language, "Слишком много попыток. Попробуйте позже", "Too many attempts. Try again later")
+    else -> AppErrorMapper.readableNetworkError(language, error)
+}
+
+private fun AppUiRuntime.setPairingReview(review: DevicePairingReview?) {
+    uiState = uiState.copy(inviteDeviceForm = uiState.inviteDeviceForm.copy(pairingReview = review))
+}
+
+internal fun AppUiRuntime.dismissDevicePairing() {
+    val review = uiState.inviteDeviceForm.pairingReview
+    if (review is DevicePairingReview.Confirm && review.submitting) return
+    if (review == DevicePairingReview.Loading && !cancelReplaceableDeviceOperation()) return
+    setPairingReview(null)
+}
+
+internal fun AppUiRuntime.reviewDevicePairing(pairingId: String?) {
+    if (uiState.inviteDeviceForm.pairingReview != null) return
+    val language = uiState.personalizationSettings.language
+    if (uiState.currentDestination == AppDestination.INVITE_QR_SCANNER) goBack()
+    when {
+        pairingId == null -> setPairingReview(DevicePairingReview.Error(tr(language,
+            "Откройте QR-код на экране входа в Noki и отсканируйте его ещё раз.",
+            "Open the QR code on the Noki sign-in screen and scan it again.")))
+        !uiState.isAuthenticated -> setPairingReview(DevicePairingReview.Error(tr(language,
+            "Войдите в Noki на этом телефоне и отсканируйте QR-код ещё раз.",
+            "Sign in to Noki on this phone and scan the QR code again.")))
+        isCurrentDeviceInvited() -> showCurrentDeviceAccessDenied()
+        else -> requestPairingReview(pairingId)
+    }
+}
+
+internal fun AppUiRuntime.approveDevicePairing() {
+    val review = uiState.inviteDeviceForm.pairingReview as? DevicePairingReview.Confirm ?: return
+    if (review.submitting) return
+    if (!uiState.isAuthenticated || isCurrentDeviceInvited()) {
+        setPairingReview(null)
+        showCurrentDeviceAccessDenied()
+        return
+    }
+    requestPairingReview(review.id, review)
+}
+
+private fun AppUiRuntime.requestPairingReview(id: String, confirmation: DevicePairingReview.Confirm? = null) {
+    val language = uiState.personalizationSettings.language
+    val started = launchAuthenticatedDeviceOperation(
+        replaceActive = true, allowsReplacement = confirmation == null,
+        onStarted = { setPairingReview(confirmation?.copy(submitting = true) ?: DevicePairingReview.Loading) },
+        operation = { attempt ->
+            authSessionCoordinator.run(attempt) { token ->
+                if (confirmation == null) {
+                    val preview = backendApi.previewDevicePairing(id, token, backendDeviceId, backendDeviceKey)
+                    DevicePairingReview.Confirm(id, preview.deviceName, fullAccess = preview.supportsFullAccess)
+                } else {
+                    backendApi.approveDevicePairing(id, token, backendDeviceId, backendDeviceKey,
+                        grantFullAccess = confirmation.fullAccess)
+                    DevicePairingReview.Approved
+                }
+            }
+        },
+        onSuccess = { review ->
+            setPairingReview(review)
+            if (review == DevicePairingReview.Approved) {
+                // The new client registers the device on its next poll.
+                val attempt = authSessionCoordinator.attempt()
+                scope.launch {
+                    delay(4_000)
+                    if (attempt != null && authSessionCoordinator.isCurrent(attempt)) {
+                        launchBackendRefresh(BackendRefreshTrigger.Initial)
+                    }
+                }
+            }
+        },
+        onFailure = { error ->
+            if (error is AuthRefreshRejectedException) logout()
+            else setPairingReview(DevicePairingReview.Error(pairingError(language, error)))
+        },
+    )
+    if (!started && uiState.inviteDeviceForm.pairingReview !is DevicePairingReview.Error) {
+        setPairingReview(DevicePairingReview.Error(tr(language, "Дождитесь завершения текущего действия и повторите попытку.",
+            "Wait for the current operation to finish and try again.")))
+    }
 }
 
 internal fun AppUiRuntime.requestRemoveDevice(deviceId: String) {

@@ -1,5 +1,6 @@
 package com.noki.vpn.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
@@ -8,7 +9,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -81,7 +81,7 @@ internal fun SecurityLoggingRow(
                         .weight(1f)
                         .padding(end = metrics.dp(12f)),
                 )
-                SecurityLiquidToggle(
+                NokiLiquidToggle(
                     sizeFactor = metrics.contentScale,
                     selected = loggingEnabled,
                     onSelectedChange = onLoggingEnabledChange,
@@ -131,7 +131,7 @@ internal fun SecurityLoggingRow(
                     logUploadMessage?.takeIf { it.isNotBlank() }?.let { message ->
                         SecurityText(
                             text = message,
-                            color = SecurityTextSecondary.copy(alpha = 0.78f),
+                            color = NokiTextSecondary,
                             fontSize = 10.5f,
                             lineHeight = 12.6f,
                             letterSpacing = 0f,
@@ -171,7 +171,7 @@ internal fun SecurityLogOption(
         ) {
             SecurityText(
                 text = title,
-                color = SecurityTextPrimary.copy(alpha = if (enabled) 1f else 0.42f),
+                color = if (enabled) NokiTextPrimary else NokiTextMuted,
                 fontSize = 14f,
                 lineHeight = 16.8f,
                 letterSpacing = 0f,
@@ -180,7 +180,7 @@ internal fun SecurityLogOption(
             )
             SecurityText(
                 text = subtitle,
-                color = SecurityTextSecondary.copy(alpha = if (enabled) 0.72f else 0.32f),
+                color = if (enabled) NokiTextSecondary else NokiTextMuted,
                 fontSize = 10.5f,
                 lineHeight = 12.6f,
                 letterSpacing = 0f,
@@ -188,7 +188,7 @@ internal fun SecurityLogOption(
                 modifier = Modifier.fillMaxWidth(),
             )
         }
-        SecurityLiquidToggle(
+        NokiLiquidToggle(
             selected = checked && enabled,
             onSelectedChange = { if (enabled) onCheckedChange(it) },
             backdrop = backdrop,
@@ -229,14 +229,14 @@ internal fun SecurityLogSendButton(
                 shape = shape,
                 backdrop = backdrop,
                 liveGlassEnabled = liveGlassEnabled,
-                surfaceColor = SecurityBgSoft.copy(alpha = 0.75f),
-                blurAndLensEnabled = false,
+                surfaceColor = NokiGlassTint,
+                simpleSurfaceColor = NokiStroke,
                 layerBlock = {
                     scaleX = pressScale
                     scaleY = pressScale
                 },
             )
-            .clickable(
+            .nokiFocus(shape).clickable(
                 enabled = enabled,
                 interactionSource = interactionSource,
                 indication = null,

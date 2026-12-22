@@ -146,7 +146,9 @@ internal fun AppUiRuntime.applyAccountSecurityUser(
         inlineMessage = null,
     )
     persistBackendState(state)
+    val firstEmail = !uiState.userProfile.hasRealEmail && user.hasRealEmail
     applyAndPersist(state)
+    if (firstEmail) refreshAllData(showNetworkFailureInline = false)
 }
 
 internal fun AppUiRuntime.accountSecurityCoordinator(): AccountSecurityCoordinator {

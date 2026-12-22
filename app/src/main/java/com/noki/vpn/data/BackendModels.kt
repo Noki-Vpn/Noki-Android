@@ -177,6 +177,10 @@ data class BackendInviteAcceptPayload(
     val device: BackendDevice,
 )
 
+// Keep the private polling credential out of generated toString/copy and saved UI state.
+internal class BackendPairing(val id: String, val secret: String)
+internal data class BackendPairingPreview(val deviceName: String, val supportsFullAccess: Boolean)
+
 data class BackendDeviceChallenge(
     val deviceId: String,
     val nonce: String,
@@ -226,6 +230,27 @@ data class BackendAppNotification(
     val action: String? = null,
 )
 
+internal data class AppCampaign(
+    val id: String,
+    val claimId: String?,
+    val kind: String,
+    val title: String,
+    val message: String,
+    val image: android.graphics.Bitmap?,
+    val options: List<String>,
+    val answer: Int?,
+    val bonusDays: Int,
+    val rewarded: Boolean,
+    val active: Boolean,
+) {
+    val historyId get() = "campaign:$id"
+}
+
+internal val BackendAppNotification.campaignId: String?
+    get() = id.takeIf { it.startsWith("campaign:") }?.substringAfter(':')?.takeIf {
+        runCatching { java.util.UUID.fromString(it).toString() == it }.getOrDefault(false)
+    }
+
 data class BackendAndroidUpdate(
     val updateAvailable: Boolean,
     val versionCode: Long?,
@@ -271,6 +296,7 @@ data class BackendVpnSession(
     val entryRouteExpiresAt: Long? = null,
     val nokinvToken: String = "",
     val nokinvCredentialGeneration: Int = 0,
+    val ipv6EgressAvailable: Boolean = false,
 )
 
 data class BackendYoutubeAccess(
@@ -372,6 +398,7 @@ data class BackendRuWireGuardConfig(
     val dns: List<String>,
     val mtu: Int,
     val allowedIps: List<String>,
+    val addressV6: String? = null,
 )
 
 sealed interface BackendRuWireGuardSession {
@@ -426,6 +453,7 @@ data class BackendEndpointCandidate(
     val canaryOnly: Boolean,
     val tags: List<String>,
     val connectIp: String? = null,
+    val ipv6EgressAvailable: Boolean = false,
 )
 
 internal fun BackendEndpointCandidate.connectionHost(): String =

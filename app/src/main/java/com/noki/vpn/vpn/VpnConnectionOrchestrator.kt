@@ -191,8 +191,9 @@ internal class VpnConnectionOrchestrator(
 
     fun invalidateDns(): Boolean = core.invalidateDns()
 
-    fun updateYoutubeEndpoint(config: String): Boolean = core.updateYoutubeEndpoint(config)
-    fun prepareYoutubeProbe(): VpnReadinessProbe? = core.prepareYoutubeProbe()
+    fun updateYoutubeEndpoint(config: String, force: Boolean = false): Boolean = core.updateYoutubeEndpoint(config, force)
+    fun prepareYoutubeProbe(quic: Boolean): VpnReadinessProbe? = core.prepareYoutubeProbe(quic)
+    fun youtubeStalledTransports(): Int = core.youtubeStalledTransports()
 
     fun wake() = core.wake()
 

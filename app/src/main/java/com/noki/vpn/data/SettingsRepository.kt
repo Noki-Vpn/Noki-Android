@@ -182,8 +182,7 @@ class SettingsRepository(private val context: Context) : VpnSessionStore, Endpoi
         (0 until array.length()).map(array::getJSONObject)
     }
 
-    internal fun stageRuEntryReleaseAfterStop(entry: JSONObject?) = synchronized(RU_WIREGUARD_REVOKE_LOCK) {
-        val editor = preferences.edit()
+    private fun queueRuEntryRelease(editor: android.content.SharedPreferences.Editor, entry: JSONObject?) {
         val credential = entry?.let { runCatching { RuWireGuardSessionJsonParser.parseEntryCredential(it) }.getOrNull() }
         if (entry != null && credential?.publicKeyId != null && credential.leaseGeneration != null) {
             val owner = ruEntryReleaseOwner(entry)
@@ -193,6 +192,11 @@ class SettingsRepository(private val context: Context) : VpnSessionStore, Endpoi
                 pending.filterNot { ruEntryReleaseOwner(it) == owner } + entry,
             ).toString()))
         }
+    }
+
+    internal fun stageRuEntryReleaseAfterStop(entry: JSONObject?) = synchronized(RU_WIREGUARD_REVOKE_LOCK) {
+        val editor = preferences.edit()
+        queueRuEntryRelease(editor, entry)
         if (ruEntryForStop()?.toString() == entry?.toString()) editor.remove("ru_entry_credential")
         check(editor.commit()) { "ru_entry_release_persist_failed" }
     }
@@ -227,7 +231,14 @@ class SettingsRepository(private val context: Context) : VpnSessionStore, Endpoi
     }
 
     private fun persistRuEntry(json: JSONObject) {
-        check(preferences.edit().putString("ru_entry_credential", cipher.encrypt(json.toString())).commit()) {
+        val editor = preferences.edit()
+        // A different relay owns a separate /32. Swap the cache and journal its
+        // predecessor in one commit, even if activation fails after enrollment.
+        val previous = ruEntryForStop()
+        if (previous != null && ruEntryReleaseOwner(previous) != ruEntryReleaseOwner(json)) {
+            queueRuEntryRelease(editor, previous)
+        }
+        check(editor.putString("ru_entry_credential", cipher.encrypt(json.toString())).commit()) {
             "ru_entry_credential_persist_failed"
         }
     }
@@ -618,6 +629,14 @@ class SettingsRepository(private val context: Context) : VpnSessionStore, Endpoi
         AppNotificationHistoryStore.markRead(current)
     }
 
+    internal fun finishCampaignDelivery(item: BackendAppNotification, settings: StoredSettings) =
+        mutateAppNotificationHistory(settings) { current ->
+            // A delayed acknowledgement must not resurrect a deletion or clear a newer daily delivery.
+            current.copy(notifications = current.notifications.map { row ->
+                if (row.id == item.id && row.action == item.action) row.copy(action = null) else row
+            })
+        }
+
     internal fun deleteAppNotification(
         notificationId: String,
         settings: StoredSettings = load(),
@@ -746,7 +765,7 @@ class SettingsRepository(private val context: Context) : VpnSessionStore, Endpoi
     override fun clearAuthAndStageRefreshToken(): StoredSettings =
         persistAuthTransition { current ->
             AuthSettingsTransition(
-                settings = current.copy(
+                settings = RuntimeProfilePolicy.withoutAccountSession(current).copy(
                     isAuthenticated = false,
                     backendAccessToken = null,
                     backendRefreshToken = null,
@@ -788,8 +807,9 @@ class SettingsRepository(private val context: Context) : VpnSessionStore, Endpoi
     override fun replaceAuthAndStagePreviousRefreshToken(tokens: BackendAuthTokens): AuthSessionCommitResult {
         val refreshToken = tokens.refreshToken?.takeIf { it.isNotBlank() }
         val transition = persistAuthTransition { current ->
+            val base = if (current.isAuthenticated) current else RuntimeProfilePolicy.withoutAccountSession(current)
             AuthSettingsTransition(
-                settings = current.copy(
+                settings = base.copy(
                     isAuthenticated = true,
                     userProfile = current.userProfile.copy(credentialsSetupRequired = tokens.credentialsSetupRequired),
                     backendAccessToken = tokens.accessToken,

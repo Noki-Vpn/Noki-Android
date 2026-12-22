@@ -50,7 +50,7 @@ internal class BackendTransport(
     ): T {
         validate(request.url)
         return suspendCancellableCoroutine { continuation ->
-            val call = client.newCall(request)
+            val call = client.newCall(request.newBuilder().header("X-Noki-Dual-Stack", "1").build())
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: java.io.IOException) {

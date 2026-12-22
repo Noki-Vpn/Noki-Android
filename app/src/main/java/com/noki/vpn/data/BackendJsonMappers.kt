@@ -127,6 +127,8 @@ internal fun JSONObject.toBackendLocation(): BackendLocation =
                     weight = node.selectionWeight(allowLegacyBandwidth = true),
                     multiHopEntryAvailable = node.optBoolean("multihop_entry_available", false),
                     multiHopExitAvailable = node.optBoolean("multihop_exit_available", false),
+                ipv6EgressAvailable = node.opt("ipv6_egress_available") == true,
+                entryRouteDualStackAvailable = node.opt("entry_route_dual_stack_available") == true,
                     probeHost = node.optBackendString("probe_host"),
                     probeIp = node.optBackendString("probe_ip"),
                 )
@@ -347,11 +349,18 @@ internal object RuWireGuardSessionJsonParser {
         require(dns.size in 1..4 && dns.all(::isIpv4)) { "ru_wireguard_dns_invalid" }
         val allowedArray = json.getJSONArray("allowed_ips")
         val allowed = (0 until allowedArray.length()).map { allowedArray.getString(it) }
-        require(allowed == listOf("0.0.0.0/0")) { "ru_wireguard_allowed_ips_invalid" }
+        val addressV6 = if (json.isNull("address_v6")) null else json.getString("address_v6")
+        if (addressV6 != null) {
+            val (a, b, c, d) = address.substringBefore('/').split('.').map(String::toInt)
+            val expected = "fd4e:6f6b:6900::${(a * 256 + b).toString(16)}:${(c * 256 + d).toString(16)}/128"
+            require(addressV6 == expected) { "ru_wireguard_address_invalid" }
+        }
+        val routes = if (addressV6 == null) listOf("0.0.0.0/0") else listOf("0.0.0.0/0", "::/0")
+        require(allowed == routes) { "ru_wireguard_allowed_ips_invalid" }
         val mtu = json.getInt("mtu")
         require(!json.has("relay")) { "ru_wireguard_endpoint_invalid" }
         require(mtu in 1280..1500) { "ru_wireguard_mtu_invalid" }
-        return BackendRuWireGuardConfig(endpoint, key, address, dns, mtu, allowed)
+        return BackendRuWireGuardConfig(endpoint, key, address, dns, mtu, allowed, addressV6)
     }
 
     internal fun parseEntryCredential(json: JSONObject, expectedRelay: String? = null): RuEntryCredential {
@@ -376,6 +385,7 @@ internal object RuWireGuardSessionJsonParser {
             .put("public_key_id", credential.publicKeyId).put("lease_generation", credential.leaseGeneration)
             .put("wireguard", JSONObject().put("endpoint", wireguard.endpoint).put("server_public_key", wireguard.serverPublicKey)
                 .put("address", wireguard.address).put("dns", JSONArray(wireguard.dns)).put("mtu", wireguard.mtu)
+                .put("address_v6", wireguard.addressV6)
                 .put("allowed_ips", JSONArray(wireguard.allowedIps)))
     }
 
@@ -680,6 +690,7 @@ internal object BackendVpnSessionJsonParser {
         },
         nokinvToken = json.optBackendString("nokinv_token").orEmpty(),
         nokinvCredentialGeneration = json.optInt("nokinv_credential_generation", 0),
+        ipv6EgressAvailable = json.opt("ipv6_egress_available") == true,
     )
     }
 
@@ -751,6 +762,7 @@ internal object BackendVpnSessionJsonParser {
         canaryOnly = item.optBoolean("canary_only", false),
         tags = item.optJSONArray("tags").toBackendStringList(),
         connectIp = item.optBackendString("connect_ip"),
+        ipv6EgressAvailable = item.opt("ipv6_egress_available") == true,
     )
 
 }

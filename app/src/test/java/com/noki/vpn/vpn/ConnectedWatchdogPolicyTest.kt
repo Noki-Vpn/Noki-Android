@@ -50,12 +50,14 @@ class ConnectedWatchdogPolicyTest {
     }
 
     @Test
-    fun twoIdleMinutesRequireProbe() {
+    fun oneIdleMinuteRequiresProbe() {
+        assertEquals(
+            ConnectedWatchdogPolicy.TrafficDecision.Healthy,
+            ConnectedWatchdogPolicy.probeScheduleDecision(millisSinceHealthy = 59_999L),
+        )
         assertEquals(
             ConnectedWatchdogPolicy.TrafficDecision.Probe,
-            ConnectedWatchdogPolicy.probeScheduleDecision(
-                millisSinceHealthy = ConnectedWatchdogPolicy.PROBE_AFTER_IDLE_MS,
-            ),
+            ConnectedWatchdogPolicy.probeScheduleDecision(millisSinceHealthy = 60_000L),
         )
     }
 

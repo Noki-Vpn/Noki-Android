@@ -19,7 +19,7 @@ enum class AppLanguage(val tag: String) {
 }
 
 enum class AccentPalette(val key: String, val argb: Long) {
-    GREEN("green", 0xFF7AE7C7),
+    GREEN("green", 0xFF66C4AA),
     CYAN("cyan", 0xFF6EE7F2),
     BLUE("blue", 0xFF8CC8FF),
     AMBER("amber", 0xFFF5B942),
@@ -192,6 +192,7 @@ data class VlessProfile(
     val multiHop: BackendMultiHopSession? = null,
     val entryRoute: Boolean = false,
     val entryRouteExpiresAt: Long? = null,
+    val ipv6EgressAvailable: Boolean = false,
 ) {
     internal fun entryRouteExit(): String? = if (entryRoute) multiHop?.exitNodeId.orEmpty() else null
 }
@@ -391,6 +392,8 @@ data class VpnServer(
     val multiHopExitAvailable: Boolean = false,
     val probeHost: String? = null,
     val probeIp: String? = null,
+    val ipv6EgressAvailable: Boolean = false,
+    val entryRouteDualStackAvailable: Boolean = false,
 )
 
 @Immutable

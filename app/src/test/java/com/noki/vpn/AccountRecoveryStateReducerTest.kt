@@ -47,20 +47,30 @@ class AccountRecoveryStateReducerTest {
     }
 
     @Test
-    fun submitFirstStepShowsCodeFieldForValidEmail() {
-        val state = AppUiState(
-            passwordRecoveryForm = PasswordRecoveryFormState(email = "user@example.com"),
-        )
-
-        val transition = AccountRecoveryStateReducer.submit(
-            current = state,
-            language = AppLanguage.EN,
-            isValidEmail = { true },
-        )
-
-        val update = transition as AccountRecoveryStateReducer.SubmitTransition.UpdateState
-        assertTrue(update.state.passwordRecoveryForm.showCodeField)
-        assertEquals(null, update.state.passwordRecoveryForm.error)
+    fun firstStepRequestsOnceAndOnlyOpensCodeEntryAfterDelivery() {
+        for (purpose in PasswordRecoveryPurpose.entries) {
+            val state = AppUiState(
+                passwordRecoveryPurpose = purpose,
+                passwordRecoveryForm = PasswordRecoveryFormState(email = "user@example.com"),
+            )
+            assertEquals(AccountRecoveryStateReducer.SubmitTransition.RequestCode,
+                AccountRecoveryStateReducer.submit(state, AppLanguage.EN))
+            val send = AccountRecoveryStateReducer.requestCode(state, AppLanguage.EN) { true }
+                as AccountRecoveryStateReducer.CodeRequestTransition.Send
+            val pending = send.state
+            assertTrue(!pending.passwordRecoveryForm.showCodeField)
+            assertEquals(AccountRecoveryStateReducer.CodeRequestTransition.Noop,
+                AccountRecoveryStateReducer.requestCode(pending, AppLanguage.EN) { true })
+            val sent = AccountRecoveryStateReducer.codeRequestSent(pending, 45, AppLanguage.EN)
+            assertTrue(sent.passwordRecoveryForm.showCodeField)
+            assertEquals(45, sent.passwordRecoveryForm.codeCooldownSeconds)
+            assertEquals(AccountRecoveryStateReducer.CodeRequestTransition.Noop,
+                AccountRecoveryStateReducer.requestCode(sent, AppLanguage.EN) { true })
+            val failed = AccountRecoveryStateReducer.codeRequestFailed(pending, "offline")
+            assertTrue(!failed.passwordRecoveryForm.showCodeField)
+            assertEquals(AccountRecoveryStateReducer.SubmitTransition.RequestCode,
+                AccountRecoveryStateReducer.submit(failed, AppLanguage.EN))
+        }
     }
 
     @Test
@@ -75,7 +85,6 @@ class AccountRecoveryStateReducerTest {
         val transition = AccountRecoveryStateReducer.submit(
             current = state,
             language = AppLanguage.EN,
-            isValidEmail = { true },
         )
 
         val verify = transition as AccountRecoveryStateReducer.SubmitTransition.VerifyCode
@@ -102,7 +111,6 @@ class AccountRecoveryStateReducerTest {
         val submit = AccountRecoveryStateReducer.submit(
             current = state,
             language = AppLanguage.EN,
-            isValidEmail = { true },
         )
 
         assertTrue(resend is AccountRecoveryStateReducer.CodeRequestTransition.Noop)

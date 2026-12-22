@@ -1,15 +1,14 @@
 package com.noki.vpn.ui
 
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -25,10 +24,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.styropyr0.prismal.sources.PrismalGlassLayer
 
 @Composable
@@ -38,14 +35,12 @@ internal fun AuthSecondaryButton(
     enabled: Boolean = true,
     containerColor: Color = NokiBgLighter,
     contentColor: Color = NokiTextPrimary,
-    borderColor: Color? = null,
-    cornerRadius: Dp = 16.dp,
     textFontSize: TextUnit = authSp(14f),
+    shape: Shape = NokiUiKitPolicy.actionShape,
     backdrop: PrismalGlassLayer? = null,
     liveGlassEnabled: Boolean = false,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(cornerRadius)
     val interactionSource = remember { MutableInteractionSource() }
     val clickAnimator = rememberAuthButtonClickAnimator()
     Box(
@@ -60,8 +55,7 @@ internal fun AuthSecondaryButton(
                     scaleY = clickAnimator.scale.value
                 },
             )
-            .then(borderColor?.let { Modifier.border(1.dp, it, shape) } ?: Modifier)
-            .clickable(
+            .nokiFocus(shape).clickable(
                 enabled = enabled,
                 interactionSource = interactionSource,
                 indication = null,
@@ -71,7 +65,7 @@ internal fun AuthSecondaryButton(
     ) {
         Text(
             text = text,
-            color = if (enabled) contentColor else contentColor.copy(alpha = 0.55f),
+            color = if (enabled) contentColor else NokiTextMuted,
             style = TextStyle(
                 fontSize = textFontSize,
                 lineHeight = textFontSize,
@@ -92,15 +86,10 @@ internal fun AuthPrimaryButton(
     loading: Boolean,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    containerColor: Color = NokiAccentPrimary,
-    disabledContainerColor: Color = NokiTextMuted,
-    contentColor: Color = NokiBgBase,
-    disabledContentColor: Color = NokiTextSecondary,
-    borderColor: Color? = null,
     textFontSize: TextUnit? = authSp(16f),
     textFontWeight: FontWeight = FontWeight.Medium,
     useCommonButtonTextStyle: Boolean = true,
-    cornerRadius: Dp = 20.dp,
+    shape: Shape = NokiUiKitPolicy.actionShape,
     backdrop: PrismalGlassLayer? = null,
     liveGlassEnabled: Boolean = false,
     onClick: () -> Unit,
@@ -108,9 +97,8 @@ internal fun AuthPrimaryButton(
     val metrics = nokiAdaptiveMetrics(LocalConfiguration.current.screenWidthDp.dp)
     val buttonTextSize = textFontSize ?: authSp(20f)
     val buttonLineHeight = textFontSize ?: authSp(20f)
-    val backgroundColor = if (enabled) containerColor else disabledContainerColor
-    val textColor = if (enabled) contentColor else disabledContentColor
-    val shape = RoundedCornerShape(cornerRadius)
+    val backgroundColor = nokiActionFill(primary = true, enabled = enabled || loading)
+    val textColor = nokiActionText(primary = true, enabled = enabled || loading)
     val interactionSource = remember { MutableInteractionSource() }
     val clickAnimator = rememberAuthButtonClickAnimator()
 
@@ -126,8 +114,7 @@ internal fun AuthPrimaryButton(
                     scaleY = clickAnimator.scale.value
                 },
             )
-            .then(borderColor?.let { Modifier.border(1.dp, it, shape) } ?: Modifier)
-            .clickable(
+            .nokiFocus(shape).clickable(
                 enabled = enabled && !loading,
                 interactionSource = interactionSource,
                 indication = null,
@@ -227,16 +214,6 @@ internal fun AuthInlineError(
     }
 }
 
-internal val NokiTextPrimary = Color(0xFFF4FBFF)
-internal val NokiTextSecondary = Color(0xFF9FB6C5)
-internal val NokiTextMuted = Color(0xFF6E8797)
-internal val NokiBgBase = Color(0xFF07111A)
-internal val NokiBgLighter = Color(0xFF0D1B2A)
-internal val NokiBgSoft = Color(0xFF132635)
-internal val NokiAccentPrimary = Color(0xFF7AE7C7)
-internal val NokiAccentStrong = Color(0xFF42D6A4)
-internal val NokiStroke = Color(0xFF29404E)
-internal val NokiError = Color(0xFFFF6B6B)
 internal const val AuthBgLighterButtonSurfaceAlpha = 0.6f
 
 internal fun authButtonSurfaceColor(color: Color): Color {

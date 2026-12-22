@@ -7,6 +7,8 @@ internal sealed interface WatchdogAction {
 
     data object Refresh : WatchdogAction
 
+    data object WaitForUnderlay : WatchdogAction
+
     data class EnterLockdownFailure(val retryDelayMillis: Long) : WatchdogAction
 
     data object ReleaseOutsideLockdown : WatchdogAction
@@ -20,23 +22,27 @@ internal enum class WatchdogEvidence {
 internal sealed interface WatchdogProbeOutcome {
     data object Ignored : WatchdogProbeOutcome
     data object Healthy : WatchdogProbeOutcome
-    data class Unhealthy(val action: WatchdogAction) : WatchdogProbeOutcome
+    data class Unhealthy(val action: WatchdogAction, val recoveryLease: CancelableTask? = null) : WatchdogProbeOutcome
 }
 
 internal class VpnWatchdogController(
     private val scheduler: DelayedTaskScheduler,
     private val nowMillis: () -> Long,
-    private val launchProbe: (ConnectedWatchdogPolicy.Owner, StoredSettings) -> CancelableTask?,
+    private val launchProbe: (ConnectedWatchdogPolicy.Owner, StoredSettings, List<VpnProbePlanPolicy.ProbeTarget>) -> CancelableTask?,
     private val isLockdown: () -> Boolean,
     private val evidenceFreshMillis: Long = 5 * 60_000L,
+    private val onOverdueProbe: (Long) -> CancelableTask? = { null },
 ) {
     private val scheduleOwner = Any()
     private var activeOwner: ConnectedWatchdogPolicy.Owner? = null
     private var settings: StoredSettings? = null
     private var activeProbe: CancelableTask? = null
-    private var wakeProbeOwner: ConnectedWatchdogPolicy.Owner? = null
+    private var overdueProbeLease: CancelableTask? = null
     private var failureCount = 0
-    private var lastHealthyMillis: Long? = null
+    private var screenOn = false
+    private var targetIndex = 0
+    private val intervalMillis: Long
+        get() = if (screenOn) ConnectedWatchdogPolicy.INTERACTIVE_CHECK_INTERVAL_MS else ConnectedWatchdogPolicy.CHECK_INTERVAL_MS
     private var lastVpnEvidenceMillis: Long? = null
     private val recoveryTimes = ArrayDeque<Long>()
 
@@ -50,8 +56,7 @@ internal class VpnWatchdogController(
         activeOwner = owner
         this.settings = settings
         failureCount = 0
-        if (initialVpnEvidence) recordEvidence(WatchdogEvidence.VPN_PROBE)
-        scheduleNext(owner)
+        if (initialVpnEvidence) recordEvidence(WatchdogEvidence.VPN_PROBE) else scheduleNext(owner)
     }
 
     @Synchronized
@@ -61,13 +66,24 @@ internal class VpnWatchdogController(
         scheduler.cancel(scheduleOwner)
         val probe = activeProbe
         activeProbe = null
-        wakeProbeOwner = null
         activeOwner = null
         settings = null
         failureCount = 0
-        lastHealthyMillis = null
         lastVpnEvidenceMillis = null
+        releaseOverdueProbeLease()
         probe?.cancel()
+    }
+
+    fun runDue() = scheduler.runDue(scheduleOwner)
+
+    @Synchronized
+    fun setScreenOn(value: Boolean) {
+        if (screenOn == value) return
+        screenOn = value
+        val owner = activeOwner ?: return
+        if (activeProbe != null || failureCount != 0) return
+        val elapsed = lastVpnEvidenceMillis?.let { nowMillis() - it } ?: 0L
+        scheduleNext(owner, (intervalMillis - elapsed).coerceIn(0L, intervalMillis))
     }
 
     @Synchronized
@@ -79,39 +95,28 @@ internal class VpnWatchdogController(
 
     @Synchronized
     fun onWake() {
-        val owner = activeOwner ?: return
-        val snapshot = settings ?: return
-        val probe = activeProbe
-        val updated = owner.copy(networkRevision = owner.networkRevision + 1)
-        activeOwner = updated
-        activeProbe = null
-        wakeProbeOwner = null
-        failureCount = 0
-        probe?.cancel()
-        scheduler.cancel(scheduleOwner)
-        scheduleNext(updated)
-        launchOwnedProbe(updated, snapshot, fromWake = true)
+        resetNetworkEvidence(preserveHealthyEvidence = true)
+        forceProbe()
     }
 
     @Synchronized
     fun discardProbe(owner: ConnectedWatchdogPolicy.Owner) {
-        if (activeOwner == owner) resetNetworkEvidence(preserveHealthyEvidence = true)
+        if (activeOwner != owner) return
+        resetNetworkEvidence(preserveHealthyEvidence = true)
+        activeOwner?.let { scheduleNext(it, ConnectedWatchdogPolicy.FAILURE_RETRY_MS, forceProbe = true) }
     }
 
     @Synchronized
     fun resetNetworkEvidence(preserveHealthyEvidence: Boolean = false) {
         val probe = activeProbe
         activeProbe = null
-        wakeProbeOwner = null
         val owner = activeOwner
         val updated = owner?.copy(networkRevision = owner.networkRevision + 1)
         activeOwner = updated
+        releaseOverdueProbeLease()
         probe?.cancel()
         failureCount = 0
-        if (!preserveHealthyEvidence) {
-            lastHealthyMillis = null
-            lastVpnEvidenceMillis = null
-        }
+        if (!preserveHealthyEvidence) lastVpnEvidenceMillis = null
         if (updated == null) return
         scheduler.cancel(scheduleOwner)
         scheduleNext(updated)
@@ -121,16 +126,20 @@ internal class VpnWatchdogController(
     fun completeProbe(
         owner: ConnectedWatchdogPolicy.Owner,
         latencyMs: Long?,
+        underlayValidated: Boolean = true,
+        measurementBusy: Boolean = false,
     ): WatchdogProbeOutcome {
         if (activeOwner != owner || activeProbe == null) {
             return WatchdogProbeOutcome.Ignored
         }
-        val fromWake = wakeProbeOwner == owner
         activeProbe = null
-        wakeProbeOwner = null
+        if (measurementBusy) {
+            // No network result. Preserve any failure still awaiting confirmation.
+            scheduleNext(owner, ConnectedWatchdogPolicy.FAILURE_RETRY_MS, forceProbe = true)
+            return WatchdogProbeOutcome.Ignored
+        }
         val healthy = VpnReadinessPolicy.accept(latencyMs)
         if (healthy) {
-            failureCount = 0
             recordEvidence(WatchdogEvidence.VPN_PROBE)
             return WatchdogProbeOutcome.Healthy
         }
@@ -138,10 +147,15 @@ internal class VpnWatchdogController(
             ConnectedWatchdogPolicy.ProbeDecision.Healthy -> error("Failed probe cannot be healthy")
             ConnectedWatchdogPolicy.ProbeDecision.Retry -> {
                 failureCount += 1
-                if (fromWake) scheduleNext(owner, ConnectedWatchdogPolicy.WAKE_FAILURE_RETRY_MS, forceProbe = true)
+                scheduleNext(owner, ConnectedWatchdogPolicy.FAILURE_RETRY_MS, forceProbe = true)
                 WatchdogProbeOutcome.Unhealthy(WatchdogAction.None)
             }
             ConnectedWatchdogPolicy.ProbeDecision.Recover -> {
+                if (!underlayValidated) {
+                    releaseOverdueProbeLease()
+                    failureCount = 0
+                    return WatchdogProbeOutcome.Unhealthy(WatchdogAction.WaitForUnderlay)
+                }
                 failureCount += 1
                 val now = nowMillis()
                 while (recoveryTimes.isNotEmpty() &&
@@ -164,18 +178,24 @@ internal class VpnWatchdogController(
                         }
                     }
                 }
-                WatchdogProbeOutcome.Unhealthy(action)
+                // Hand off only the existing time-limited lease. The transition releases
+                // it on completion, even if a replacement stops this controller first.
+                val lease = if (action == WatchdogAction.Refresh) overdueProbeLease else null
+                if (lease != null) overdueProbeLease = null else releaseOverdueProbeLease()
+                WatchdogProbeOutcome.Unhealthy(action, lease)
             }
         }
     }
 
     @Synchronized
     fun recordEvidence(evidence: WatchdogEvidence) {
-        if (evidence != WatchdogEvidence.VPN_PROBE || activeOwner == null) return
-        val now = nowMillis()
-        lastHealthyMillis = now
-        lastVpnEvidenceMillis = now
+        val owner = activeOwner ?: return
+        if (evidence != WatchdogEvidence.VPN_PROBE) return
+        releaseOverdueProbeLease()
+        lastVpnEvidenceMillis = nowMillis()
         failureCount = 0
+        // Measure the next interval from completion, even for slow probes.
+        scheduleNext(owner)
     }
 
     @Synchronized
@@ -200,20 +220,28 @@ internal class VpnWatchdogController(
 
     private fun scheduleNext(
         owner: ConnectedWatchdogPolicy.Owner,
-        delayMillis: Long = ConnectedWatchdogPolicy.CHECK_INTERVAL_MS,
+        delayMillis: Long = intervalMillis,
         forceProbe: Boolean = false,
+        retryIfBusy: Boolean = true,
     ) {
+        val dueAt = nowMillis() + delayMillis
         scheduler.schedule(scheduleOwner, delayMillis) {
             synchronized(this) {
                 if (activeOwner != owner) return@schedule
                 val snapshot = settings ?: return@schedule
                 // Arm ordinary cadence first: synchronous completion may replace it with confirmation.
                 scheduleNext(owner)
-                val lastHealthy = lastHealthyMillis
+                val lastHealthy = lastVpnEvidenceMillis
+                val now = nowMillis()
                 if (forceProbe || lastHealthy == null ||
-                    nowMillis() - lastHealthy >= ConnectedWatchdogPolicy.PROBE_AFTER_IDLE_MS
+                    ConnectedWatchdogPolicy.probeScheduleDecision(now - lastHealthy, intervalMillis) ==
+                        ConnectedWatchdogPolicy.TrafficDecision.Probe
                 ) {
-                    launchOwnedProbe(owner, snapshot)
+                    launchOwnedProbe(owner, snapshot, scheduled = !forceProbe, retryIfBusy = retryIfBusy)
+                    // A probe that was running when the phone slept can also need time to finish.
+                    if (now - dueAt >= ConnectedWatchdogPolicy.CHECK_INTERVAL_MS &&
+                        activeOwner == owner && activeProbe != null && overdueProbeLease == null
+                    ) overdueProbeLease = onOverdueProbe(now - dueAt)
                 }
             }
         }
@@ -222,16 +250,31 @@ internal class VpnWatchdogController(
     private fun launchOwnedProbe(
         owner: ConnectedWatchdogPolicy.Owner,
         settings: StoredSettings,
-        fromWake: Boolean = false,
+        scheduled: Boolean = false,
+        retryIfBusy: Boolean = true,
     ) {
         if (activeProbe != null || activeOwner != owner) return
+        val targets = VpnProbePlanPolicy.connectedTargets(recovery = false)
+        // Spread the same three requests over a minute. Confirm failures against all targets.
+        val rotate = scheduled && screenOn && failureCount == 0
+        val candidates = if (rotate) listOf(targets[targetIndex]) else targets
         val launching = CancelableTask {}
         activeProbe = launching
-        wakeProbeOwner = owner.takeIf { fromWake }
-        val launched = launchProbe(owner, settings)
+        val launched = launchProbe(owner, settings, candidates)
+        if (launched != null && rotate) targetIndex = (targetIndex + 1) % targets.size
         if (activeProbe === launching) {
             activeProbe = launched
-            if (launched == null) wakeProbeOwner = null
+            if (launched == null) {
+                releaseOverdueProbeLease()
+                // A short lifecycle transition can refuse a check, including a failure confirmation.
+                if (retryIfBusy) scheduleNext(owner, ConnectedWatchdogPolicy.FAILURE_RETRY_MS,
+                    forceProbe = true, retryIfBusy = false)
+            }
         }
+    }
+
+    private fun releaseOverdueProbeLease() {
+        overdueProbeLease?.cancel()
+        overdueProbeLease = null
     }
 }

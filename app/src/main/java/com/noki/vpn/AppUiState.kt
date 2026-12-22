@@ -1,6 +1,7 @@
 package com.noki.vpn
 
 import androidx.compose.runtime.Immutable
+import com.noki.vpn.data.AccentPalette
 import com.noki.vpn.data.BackendIncyDevice
 import com.noki.vpn.data.BackendAppNotification
 import com.noki.vpn.data.IncyImportLink
@@ -176,7 +177,16 @@ data class InviteDeviceFormState(
     val generatedInviteExpiresAt: String? = null,
     val isLoading: Boolean = false,
     val error: String? = null,
+    val pairingReview: DevicePairingReview? = null,
 )
+
+@Immutable
+sealed interface DevicePairingReview {
+    data object Loading : DevicePairingReview
+    data class Confirm(val id: String, val deviceName: String, val fullAccess: Boolean, val submitting: Boolean = false) : DevicePairingReview
+    data class Error(val message: String) : DevicePairingReview
+    data object Approved : DevicePairingReview
+}
 
 @Immutable
 data class AndroidUpdateInfo(
@@ -216,7 +226,7 @@ data class SettingsPreparedState(
     val trafficUsageLabel: String = "-- / -- Gb",
     val daysLabel: String = "-- d.",
     val planActionLabel: String = "Go Plus",
-    val planActionColorArgb: Long = SettingsPreparedStatePolicy.SettingsAccentStrongArgb,
+    val planActionColorArgb: Long = AccentPalette.GREEN.argb,
     val profileGradientColorArgb: Long = SettingsPreparedStatePolicy.SettingsErrorArgb,
     val devicesTitle: String = "Devices",
     val advancedTitle: String = "Advanced settings",
@@ -231,9 +241,7 @@ data class SettingsPreparedState(
 object SettingsPreparedStatePolicy {
     const val SettingsErrorArgb: Long = 0xFFFF6B6B
     const val SettingsTextMutedArgb: Long = 0xFF6E8797
-    const val SettingsAccentPrimaryArgb: Long = 0xFF7AE7C7
     const val SettingsAccentSecondaryArgb: Long = 0xFF8CC8FF
-    const val SettingsAccentStrongArgb: Long = 0xFF42D6A4
 
     fun withPreparedSettingsState(state: AppUiState): AppUiState {
         val prepared = prepare(state)
@@ -374,14 +382,14 @@ object SettingsPreparedStatePolicy {
             PlanCode.PREMIUM -> SettingsTextMutedArgb
             PlanCode.PRO -> SettingsAccentSecondaryArgb
             PlanCode.FREE,
-            PlanCode.PLUS -> SettingsAccentStrongArgb
+            PlanCode.PLUS -> AccentPalette.GREEN.argb
         }
     }
 
     private fun profileGradientColorArgb(state: AppUiState, plan: PlanSummary?): Long {
         return planColorArgb(state, plan) ?: when (state.userProfile.selectedPlanCode) {
             PlanCode.FREE -> SettingsErrorArgb
-            PlanCode.PLUS -> SettingsAccentPrimaryArgb
+            PlanCode.PLUS -> AccentPalette.GREEN.argb
             PlanCode.PRO -> SettingsAccentSecondaryArgb
             PlanCode.PREMIUM -> SettingsTextMutedArgb
         }

@@ -286,7 +286,7 @@ class HomeTextPolicyTest {
             userProfile = UserProfile(selectedServerCode = "lv2"),
             connectionState = VpnConnectionState.CONNECTING,
         )
-        val traffic = HomeDeviceTrafficSnapshot(downloadMbps = "2.5", uploadMbps = "1", sessionBytes = 1_048_576L)
+        val traffic = HomeDeviceTrafficSnapshot(downloadMegabytesPerSecond = "2.5", uploadMegabytesPerSecond = "1", sessionBytes = 1_048_576L)
 
         assertEquals(
             HomeMetricsSnapshot(download = null, upload = null, latency = "24", sessionBytes = null),

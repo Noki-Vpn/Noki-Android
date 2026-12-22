@@ -31,7 +31,6 @@ private val AuroraBaseTeal = Color(0xFF087F8D)
 private val AuroraSoftTeal = Color(0xFF075F70)
 private val AuroraMutedTeal = Color(0xFF0A6B78)
 private val AuroraDeepTeal = Color(0xFF0A5968)
-private val AuroraSoftMint = Color(0xFF7AE7C7)
 
 @Immutable
 internal data class AuroraAnimationSettings(
@@ -274,7 +273,7 @@ private fun DrawScope.drawRuntimeAuroraOverlay(
     shader.setFloatUniform("uResolution", width, height)
     shader.setFloatUniform("uColor0", AuroraDeepTeal.red, AuroraDeepTeal.green, AuroraDeepTeal.blue)
     shader.setFloatUniform("uColor1", AuroraBaseTeal.red, AuroraBaseTeal.green, AuroraBaseTeal.blue)
-    shader.setFloatUniform("uColor2", AuroraSoftMint.red, AuroraSoftMint.green, AuroraSoftMint.blue)
+    shader.setFloatUniform("uColor2", NokiAccentPrimary.red, NokiAccentPrimary.green, NokiAccentPrimary.blue)
 
     val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         this.shader = shader

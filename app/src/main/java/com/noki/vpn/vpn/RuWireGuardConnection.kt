@@ -31,12 +31,18 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.TimeUnit
 
+internal const val RU_ENTRY_PAIR_ATTEMPTS = 3
+
 internal data class PreparedRuWireGuardConnection(
     val credential: RuEntryCredential,
     val privateKey: ByteArray,
     val exitNodes: List<RuForeignNode>,
     val enrolled: Boolean = false,
-)
+    val relayDualStackAvailable: Boolean = false,
+) {
+    fun supportsIpv6(exit: RuForeignNode) =
+        relayDualStackAvailable && credential.wireguard.addressV6 != null && exit.ipv6EgressAvailable
+}
 
 /** Enroll the device at the selected RU entry. The running tunnel selects the exit. */
 internal class RuWireGuardConnectionCoordinator(
@@ -46,23 +52,26 @@ internal class RuWireGuardConnectionCoordinator(
     private val sampler: ClientLatencySampler = ClientLatencySampler.startup(context),
     private val challengeSigner: (String) -> String = DeviceIdentity::signChallenge,
     private val random: () -> Double = { kotlin.random.Random.nextDouble() },
+    private val nowMillis: () -> Long = System::currentTimeMillis,
 ) {
     suspend fun renew(settings: StoredSettings, credential: RuEntryCredential): RuEntryCredential {
         val token = settings.backendAccessToken?.takeIf(String::isNotBlank)
             ?: throw IllegalStateException("auth_required")
         val keyId = checkNotNull(credential.publicKeyId)
-        val renewed = enroll(token, settings.backendDeviceId, settings.backendDeviceKey, keyId, credential.relayNodeId)
+        val renewed = enroll(token, settings.backendDeviceId, settings.backendDeviceKey, keyId, credential.relayNodeId, credential)
+        // Older relays return a fresh generation even for renewals.
         check(renewed.relayNodeId == credential.relayNodeId && renewed.publicKeyId == keyId &&
             renewed.leaseGeneration != null && (renewed.wireguard.address != credential.wireguard.address ||
-                renewed.leaseGeneration > checkNotNull(credential.leaseGeneration))
+                renewed.leaseGeneration >= checkNotNull(credential.leaseGeneration))
         ) { "ru_entry_renewal_identity_changed" }
         return renewed
     }
 
-    private suspend fun enroll(token: String, device: String, deviceKey: String, publicKeyId: String, relayId: String): RuEntryCredential =
+    private suspend fun enroll(token: String, device: String, deviceKey: String, publicKeyId: String, relayId: String,
+                               renewing: RuEntryCredential? = null): RuEntryCredential =
         DeviceIdentity.withChallengeTransaction {
             val proof = api.createDeviceChallenge(token, device)
-            api.enrollRuEntry(token, device, deviceKey, proof.nonce, challengeSigner(proof.nonce), publicKeyId, relayId)
+            api.enrollRuEntry(token, device, deviceKey, proof.nonce, challengeSigner(proof.nonce), publicKeyId, relayId, renewing)
         }
 
     suspend fun prepare(
@@ -104,7 +113,9 @@ internal class RuWireGuardConnectionCoordinator(
             val userId = settings.userProfile.backendUserId
             val cached = repository.readRuEntry(userId, device, publicKey)
             val cachedCredential = cached?.let { RuWireGuardSessionJsonParser.parseEntryCredential(it) }
-                ?.takeIf { it.expiresAtEpochMillis > System.currentTimeMillis() && it.publicKeyId != null && it.leaseGeneration != null }
+                ?.takeIf { it.publicKeyId != null && it.leaseGeneration != null }
+            // Catalog discovery and RTT sampling can outlive a lease during a network outage.
+            fun liveCredential() = cachedCredential?.takeIf { it.expiresAtEpochMillis > nowMillis() }
             val savedExits = cached?.getJSONArray("exits")?.let { array ->
                 (0 until array.length()).map { index ->
                     val item = array.getJSONObject(index)
@@ -114,12 +125,12 @@ internal class RuWireGuardConnectionCoordinator(
             // A lease is a credential, not a permanent AUTO choice. Refresh eligibility first.
             val inventory = try { api.ruRelayCatalog(token, device, deviceKey) } catch (error: Exception) {
                 val transient = error is java.io.IOException || error is BackendException && error.statusCode in setOf(502, 503, 504)
-                val fallback = eligibleExits(settings, savedExits).filter { cachedCredential?.relayNodeId to it.id !in excludedPairs }
-                if (!transient || cachedCredential == null || cachedCredential.relayNodeId in excludedRelays ||
-                    fallback.isEmpty()) throw error
+                val credential = liveCredential() ?: throw error
+                val fallback = eligibleExits(settings, savedExits).filter { credential.relayNodeId to it.id !in excludedPairs }
+                if (!transient || credential.relayNodeId in excludedRelays || fallback.isEmpty()) throw error
                 // Offline fallback is bounded by the existing credential's expiry and the gateway ACK.
                 val exits = EndpointRankingPolicy.rankNodes(fallback, { it.id }, { null }, { 1 }, { null }, random = random)
-                return@withTimeoutOrNull PreparedRuWireGuardConnection(cachedCredential, pair.privateKey, exits)
+                return@withTimeoutOrNull PreparedRuWireGuardConnection(credential, pair.privateKey, exits)
             }
             val eligible = eligibleExits(settings, inventory.foreignNodes)
             // An unscoped catalog only includes relays when they share the same entry overlay with its exits.
@@ -153,10 +164,14 @@ internal class RuWireGuardConnectionCoordinator(
                     { it.id }, { it.probeHost }, { it.probePort }, { it.probeIp }, preferRecent = true) else emptyMap()
                 val relays = EndpointRankingPolicy.rankNodes(eligibleRelays, { it.id }, { relaySamples[it.id] },
                     { it.selectionWeight }, { it.metricsAt }, random = random)
-                for (relay in relays) {
+                    .sortedBy { relay -> excludedPairs.count { it.first == relay.id } }
+                for ((relayIndex, relay) in relays.withIndex()) {
                     try {
-                        val credential = if (cachedCredential?.relayNodeId == relay.id &&
-                            relay.wireguardEndpoint == cachedCredential.wireguard.endpoint) cachedCredential else {
+                        val reusable = liveCredential()?.takeIf {
+                            it.relayNodeId == relay.id && relay.wireguardEndpoint == it.wireguard.endpoint &&
+                                !(relay.wireguardDualStackAvailable && exit.ipv6EgressAvailable && it.wireguard.addressV6 == null)
+                        }
+                        val credential = reusable ?: run {
                             val registeredKeyId = keyId ?: registerKey()
                             try {
                                 enroll(token, device, deviceKey, registeredKeyId, relay.id)
@@ -169,12 +184,16 @@ internal class RuWireGuardConnectionCoordinator(
                                 enroll(token, device, deviceKey, registerKey(), relay.id)
                             }
                         }
-                        check(credential.expiresAtEpochMillis > System.currentTimeMillis()) { "ru_entry_expired" }
+                        check(credential.expiresAtEpochMillis > nowMillis()) { "ru_entry_expired" }
                         repository.saveRuEntry(userId, device, publicKey, credential, inventory.foreignNodes)
+                        // Keep one pair attempt for another relay when only some of this relay's exits work.
+                        val reserve = if (relayIndex < relays.lastIndex) 1 else 0
                         val relayExits = if (sharedRelayCatalog) exits.drop(exitIndex)
-                            .filter { relay.id to it.id !in excludedPairs } else listOf(exit)
+                            .filter { relay.id to it.id !in excludedPairs }
+                            .take((RU_ENTRY_PAIR_ATTEMPTS - excludedPairs.size - reserve).coerceAtLeast(1))
+                        else listOf(exit)
                         return@withTimeoutOrNull PreparedRuWireGuardConnection(credential, pair.privateKey, relayExits,
-                            enrolled = credential !== cachedCredential)
+                            enrolled = credential !== cachedCredential, relayDualStackAvailable = relay.wireguardDualStackAvailable)
                     } catch (error: BackendException) {
                         if (error.statusCode != 503) throw error
                         lastFailure = error
@@ -270,12 +289,15 @@ internal suspend fun retryPendingRuEntryReleases(
             check(current.userProfile.backendUserId == userId && current.backendDeviceId == deviceId) { "account_changed" }
             val token = checkNotNull(current.backendAccessToken?.takeIf(String::isNotBlank)) { "auth_required" }
             val credential = RuWireGuardSessionJsonParser.parseEntryCredential(entry)
-            DeviceIdentity.withChallengeTransaction {
+            val confirmed = DeviceIdentity.withChallengeTransaction {
                 val proof = api.createDeviceChallenge(token, deviceId)
                 check(repository.load().let { it.userProfile.backendUserId == userId && it.backendDeviceId == deviceId }) { "account_changed" }
                 api.releaseRuEntry(token, deviceId, current.backendDeviceKey, proof.nonce, challengeSigner(proof.nonce), credential)
             }
-            repository.clearPendingRuEntryRelease(entry)
+            // Legacy servers cannot distinguish a lost renewal from a repeated release.
+            if (confirmed || credential.expiresAtEpochMillis <= System.currentTimeMillis()) {
+                repository.clearPendingRuEntryRelease(entry)
+            } else completed = false
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { completed = false }
     }

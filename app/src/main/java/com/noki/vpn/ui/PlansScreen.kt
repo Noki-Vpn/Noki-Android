@@ -2,50 +2,41 @@ package com.noki.vpn.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
-import com.styropyr0.prismal.sources.prismalGlassLayer
-import com.styropyr0.prismal.sources.PrismalGlassLayer
-import com.styropyr0.prismal.sources.rememberPrismalGlassLayer
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.noki.vpn.AppUiState
 import com.noki.vpn.MainViewModel
-import com.noki.vpn.PaymentCheckoutResult
 import com.noki.vpn.data.PlanCatalogPolicy
 import com.noki.vpn.data.PlanCode
+import com.styropyr0.prismal.sources.PrismalGlassLayer
+import com.styropyr0.prismal.sources.prismalGlassLayer
+import com.styropyr0.prismal.sources.rememberPrismalGlassLayer
+import kotlinx.coroutines.launch
 
 private val PlansNoFontPaddingTextStyle = TextStyle(
     platformStyle = PlatformTextStyle(includeFontPadding = false),
@@ -78,7 +69,7 @@ fun PlansScreen(
     }
     val initialPlanIndex = plans.indexOfFirst {
         knownPlanCodeFromBackend(it.code) == PlanCode.PLUS || knownPlanCodeFromBackend(it.tier) == PlanCode.PLUS
-    }.takeIf { it >= 0 } ?: if (plans.size > 1) 1 else 0
+    }.coerceAtLeast(0)
     val pagerState = rememberPagerState(initialPage = initialPlanIndex, pageCount = { plans.size })
     var initialPlanSelected by remember { mutableStateOf(false) }
     var checkoutPlanCode by rememberSaveable { mutableStateOf<String?>(null) }
@@ -94,11 +85,12 @@ fun PlansScreen(
     val currentPlanTitle = currentPlan?.title
         ?: state.userProfile.selectedPlanCodeRaw.ifBlank { state.userProfile.selectedPlanCode.code }
 
-    BackHandler(enabled = checkoutVisible) {
+    val showCheckout = checkoutVisible && checkoutPlan != null
+    BackHandler(enabled = showCheckout) {
         if (!state.paymentCheckout.isSubmitting) checkoutVisible = false
     }
-    LaunchedEffect(checkoutVisible) {
-        onCheckoutVisibilityChanged(checkoutVisible)
+    LaunchedEffect(showCheckout) {
+        onCheckoutVisibilityChanged(showCheckout)
     }
 
     LaunchedEffect(plans) {
@@ -117,32 +109,22 @@ fun PlansScreen(
                 .then(if (showBackground) Modifier.background(SettingsBgBase) else Modifier)
                 .statusBarsPadding(),
         ) {
-            val metrics = nokiAdaptiveMetrics(maxWidth)
-            val scale = metrics.contentScale
-            val contentWidth = metrics.contentWidth
-            val cardWidth = contentWidth
-            val minimumCardHeight = settingsDp(454f, scale)
-            val indicatorGap = settingsDp(15f, scale)
-            val indicatorHeight = settingsDp(10f, scale)
-            val containerGap = settingsDp(40f, scale)
+            val metrics = primaryMetrics(maxWidth)
+            val availableHeight = maxHeight
+            val tv = isTelevision
+            val scale = if (tv) 1f else metrics.contentScale
+            val cardWidth = metrics.contentWidth
+            val contentWidth = if (tv) maxWidth else cardWidth
+            val scope = rememberCoroutineScope()
+            val cardHeight = settingsDp(366f, scale.coerceIn(.94f, 1.10f))
+            val indicatorGap = 2.dp
+            val containerGap = 12.dp
             val density = LocalDensity.current
             val navigationBottomInset = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
-            val bottomNavigationReserved = navigationBottomInset + metrics.dp(60f) + metrics.dp(20f)
-            val centeredContentHeight = if (plans.isEmpty()) {
-                settingsDp(260f, scale)
-            } else {
-                minimumCardHeight + indicatorGap + indicatorHeight
-            }
-            val minimumTopPadding = settingsDp(15f, scale)
-            val centeredTopPadding = PlansLayoutPolicy.centeredCardTopPaddingDp(
-                viewportHeightDp = maxHeight.value,
-                cardHeightDp = centeredContentHeight.value,
-                bottomReservedDp = bottomNavigationReserved.value,
-                minimumTopDp = minimumTopPadding.value,
-            ).dp
-            val topPadding = if (plans.isEmpty()) centeredTopPadding else minimumTopPadding
-            // Grow into the space above the card, keeping its bottom and the action in place.
-            val cardHeight = minimumCardHeight + centeredTopPadding - topPadding
+            val bottomNavigationReserved = navigationBottomInset + metrics.bottomNavigationSpace
+            val emptyCardPadding = if (plans.isEmpty()) PlansLayoutPolicy.centeredCardTopPaddingDp(
+                maxHeight.value, 260f, bottomNavigationReserved.value, 8f,
+            ).dp else 8.dp
             val pagePadding = 0.dp
             val localBackdrop = if (showBackground) {
                 rememberPrismalGlassLayer {
@@ -167,8 +149,9 @@ fun PlansScreen(
                     }
                 }
 
-                if (checkoutVisible && checkoutPlan != null) {
-                    Box(Modifier.fillMaxSize()) {
+                if (showCheckout) {
+                    BoxWithConstraints(Modifier.align(Alignment.TopCenter).width(contentWidth).fillMaxHeight()
+                        .navigationBarsPadding().imePadding()) {
                         PlanCheckoutScreen(
                             plan = checkoutPlan,
                             currentPlanTitle = currentPlanTitle,
@@ -178,7 +161,6 @@ fun PlansScreen(
                             onCycleChanged = viewModel::setBillingCycle,
                             backdrop = cardBackdrop,
                             liveGlassEnabled = liveGlassEnabled,
-                            scale = scale,
                             checkout = state.paymentCheckout,
                             onMethodChanged = viewModel::selectPaymentMethod,
                             onApplyPromo = { viewModel.applyPromoCode(it, checkoutPlan.code) },
@@ -187,24 +169,19 @@ fun PlansScreen(
                             onRetryConfig = viewModel::preparePaymentCheckout,
                             onCheckStatus = viewModel::refreshPaymentStatus,
                             onReopen = viewModel::reopenPayment,
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .width(contentWidth)
-                                .fillMaxHeight()
-                                .imePadding()
-                                .verticalScroll(rememberScrollState())
-                                .padding(top = settingsDp(20f, scale), bottom = navigationBottomInset + settingsDp(24f, scale)),
+                            onBack = { checkoutVisible = false },
+                            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                                .heightIn(min = maxHeight).padding(top = 8.dp, bottom = 24.dp),
                         )
                         state.paymentCheckout.result?.let { result ->
                             PaymentResultDialog(
                                 result = result,
                                 language = language,
-                                scale = scale,
-                                backdrop = cardBackdrop,
-                                liveGlassEnabled = liveGlassEnabled,
+                                payment = state.paymentCheckout.payment,
+                                plan = state.plans.firstOrNull { it.code == state.paymentCheckout.payment?.planCode },
                                 onDismiss = {
                                     viewModel.dismissPaymentResult()
-                                    if (result == PaymentCheckoutResult.SUCCESS) checkoutVisible = false
+                                    checkoutVisible = false
                                 },
                             )
                         }
@@ -215,14 +192,15 @@ fun PlansScreen(
                             .align(Alignment.TopCenter)
                             .width(contentWidth)
                             .verticalScroll(rememberScrollState())
-                            .padding(
-                                top = topPadding,
-                                bottom = bottomNavigationReserved + settingsDp(20f, scale),
-                            ),
+                            .padding(bottom = bottomNavigationReserved + 12.dp)
+                            .heightIn(min = (availableHeight - bottomNavigationReserved - 12.dp).coerceAtLeast(0.dp))
+                            .padding(top = 8.dp, bottom = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(containerGap),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
+                        NokiHeader(tr(language, "Тарифы", "Plans"), viewModel::goBack)
                         if (plans.isEmpty()) {
+                            Spacer(Modifier.height((emptyCardPadding - 78.dp).coerceAtLeast(0.dp)))
                             PlansEmptyCard(
                                 language = language,
                                 scale = scale,
@@ -230,16 +208,15 @@ fun PlansScreen(
                             )
                         } else {
                             val selectedPlan = plans[pagerState.currentPage.coerceIn(plans.indices)]
-                            Column(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalArrangement = Arrangement.spacedBy(indicatorGap),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                            ) {
+                            @Composable fun Billing() {
+                                PlanBillingCycleSelector(cycle, language, liveGlassEnabled, onCycleChanged = viewModel::setBillingCycle)
+                            }
+                            @Composable fun Offers() {
                                 HorizontalPager(
                                     state = pagerState,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .heightIn(min = cardHeight),
+                                        .heightIn(min = if (tv) 344.dp else cardHeight),
                                     contentPadding = PaddingValues(horizontal = pagePadding),
                                     pageSpacing = settingsDp(16f, scale),
                                 ) { page ->
@@ -251,35 +228,68 @@ fun PlansScreen(
                                         backdrop = cardBackdrop,
                                         liveGlassEnabled = liveGlassEnabled,
                                         modifier = Modifier
-                                            .width(cardWidth)
-                                            .heightIn(min = cardHeight),
-                                        onCycleChanged = viewModel::setBillingCycle,
+                                            .fillMaxWidth()
+                                            .heightIn(min = if (tv) 344.dp else cardHeight),
+                                        current = isCurrentPlan(plans[page], state),
                                     )
                                 }
-                                PlanIndicatorDots(
-                                    count = plans.size,
-                                    selectedIndex = pagerState.currentPage.coerceIn(plans.indices),
-                                    activeColor = settingsPlanColor(selectedPlan) ?: SettingsAccentPrimary,
-                                    scale = scale,
-                                )
                             }
+                            @Composable fun ColumnScope.Purchase() {
+                                Spacer(Modifier.weight(1f))
+                                if (canRenewPlan(selectedPlan, state)) {
+                                    val date = AccountPresentationPolicy.expirationDateLabel(
+                                        state.userProfile.subscriptionExpiresAt, false, language)
+                                    if (date != "--") Text(tr(language, "Подписка действует до $date", "Subscription valid until $date"),
+                                        color = NokiTextSecondary, fontSize = 13.sp)
+                                }
 
-                            if (selectedPlan.monthlyPriceRub > 0 && !state.currentDeviceAccessRole.equals("invited", true)) {
-                                PlanActionButton(
-                                    text = if (canRenewPlan(selectedPlan, state)) {
-                                        tr(language, "Продлить", "Renew")
-                                    } else {
-                                        tr(language, "Подключить", "Subscribe")
-                                    },
-                                    scale = scale,
-                                    modifier = Modifier.width(cardWidth),
-                                    backdrop = cardBackdrop,
-                                    liveGlassEnabled = liveGlassEnabled,
-                                    onClick = {
-                                        checkoutPlanCode = selectedPlan.code
-                                        checkoutVisible = true
-                                    },
-                                )
+                                if (!state.currentDeviceAccessRole.equals("invited", true)) {
+                                    NokiActionButton(
+                                        text = if (canRenewPlan(selectedPlan, state)) {
+                                            tr(language, "Продлить", "Renew")
+                                        } else {
+                                            tr(language, "Подключить", "Subscribe")
+                                        },
+                                        backdrop = cardBackdrop.takeIf { liveGlassEnabled },
+                                        onClick = {
+                                            checkoutPlanCode = selectedPlan.code
+                                            checkoutVisible = true
+                                        },
+                                    )
+                                }
+                            }
+                            if (tv) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                                    Column(Modifier.width(334.dp).heightIn(min = 344.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Billing()
+                                        plans.forEachIndexed { index, plan ->
+                                            val active = index == pagerState.currentPage
+                                            NokiPanel(tint = if (active) NokiControlSelected else NokiGlassTint) {
+                                                NokiRow(settingsCleanPlanTitle(plan.title).uppercase(),
+                                                    onClick = { scope.launch { pagerState.scrollToPage(index) } },
+                                                    modifier = Modifier.semantics { selected = active },
+                                                    value = PlanCatalogPolicy.priceLabel(plan, cycle, language).primary,
+                                                    valueColor = planForeground(planTint(plan)))
+                                            }
+                                        }
+                                        Purchase()
+                                    }
+                                    Column(Modifier.weight(1f)) { Offers() }
+                                }
+                            } else {
+                                Billing()
+                                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(indicatorGap),
+                                    horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Offers()
+                                    if (plans.size > 1) {
+                                        PlanIndicatorDots(plans, pagerState.currentPage.coerceIn(plans.indices)) { page ->
+                                            scope.launch { pagerState.animateScrollToPage(page) }
+                                        }
+                                    }
+                                }
+                                Purchase()
                             }
                         }
                     }

@@ -8,7 +8,6 @@ import android.os.PowerManager
 
 internal class VpnScreenStateMonitor(
     private val context: Context,
-    private val onUserPresent: () -> Unit = {},
     private val onScreenStateChanged: (Boolean) -> Unit,
     private val onDeviceIdleExit: () -> Unit = {},
 ) {
@@ -21,9 +20,6 @@ internal class VpnScreenStateMonitor(
             if (!registered) return
             when (intent?.action) {
                 Intent.ACTION_SCREEN_ON -> updateScreenState(true)
-                Intent.ACTION_USER_PRESENT -> {
-                    if (screenOn) onUserPresent() else updateScreenState(true)
-                }
                 Intent.ACTION_SCREEN_OFF -> updateScreenState(false)
                 PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED -> updateDeviceIdleState()
             }
@@ -41,7 +37,6 @@ internal class VpnScreenStateMonitor(
             IntentFilter().apply {
                 addAction(Intent.ACTION_SCREEN_ON)
                 addAction(Intent.ACTION_SCREEN_OFF)
-                addAction(Intent.ACTION_USER_PRESENT)
                 addAction(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED)
             },
         )

@@ -18,7 +18,7 @@ class VpnNetworkMonitorTest {
         val monitor = VpnNetworkMonitor(
             source = { observation(UnderlyingNetworkAvailability.Validated, "awake") },
             scheduler = scheduler, debounceMillis = 25L,
-            register = { callback = it; null },
+            register = { callback = it; AutoCloseable {} },
         )
         monitor.start(onObservation = emitted::add)
         callback?.invoke(null)
@@ -51,7 +51,8 @@ class VpnNetworkMonitorTest {
         monitor.start(onObservation = emitted::add)
         registeredCallback?.invoke(null)
         snapshot = snapshot(signature = "wifi-new")
-        registeredCallback?.invoke(null)
+        repeat(30) { registeredCallback?.invoke(null) }
+        assertEquals(1, scheduler.scheduleCount)
         scheduler.runPending()
 
         assertEquals(listOf("wifi-new"), emitted.mapNotNull { it.candidate?.signature })
@@ -98,6 +99,143 @@ class VpnNetworkMonitorTest {
             emitted.map { it.availability },
         )
         assertEquals("cell-ready", emitted.last().candidate?.signature)
+    }
+
+    @Test
+    fun `a missing network is rechecked even when Android misses the return callback`() {
+        val scheduler = RecordingScheduler()
+        var online = false
+        val emitted = mutableListOf<UnderlyingNetworkAvailability>()
+        val monitor = VpnNetworkMonitor(
+            source = {
+                if (online) observation(UnderlyingNetworkAvailability.Validated, "cell")
+                else UnderlyingNetworkObservation(UnderlyingNetworkAvailability.None)
+            },
+            scheduler = scheduler, debounceMillis = 25L, register = { AutoCloseable {} },
+        )
+        monitor.start { emitted += it.availability }
+        monitor.refresh()
+        online = true
+        scheduler.runPending()
+        scheduler.runPending()
+        assertEquals(listOf(UnderlyingNetworkAvailability.None, UnderlyingNetworkAvailability.Validated), emitted)
+        assertEquals(listOf(1_000L), scheduler.scheduledDelays)
+        monitor.stop()
+    }
+
+    @Test
+    fun `UID block renewals stop after two attempts until wake and stop cancels the next attempt`() {
+        val scheduler = RecordingScheduler()
+        var registrations = 0
+        var closed = 0
+        val monitor = VpnNetworkMonitor(
+            source = { UnderlyingNetworkObservation(UnderlyingNetworkAvailability.Blocked) },
+            scheduler = scheduler, debounceMillis = 25L,
+            register = { registrations++; AutoCloseable { closed++ } },
+        )
+        monitor.start { assertEquals(UnderlyingNetworkAvailability.Blocked, it.availability) }
+        monitor.refresh()
+        repeat(5) { scheduler.runPending() }
+        assertEquals(listOf(1_000L, 4_000L), scheduler.scheduledDelays)
+        assertEquals(3, registrations)
+        assertEquals(2, closed)
+        monitor.refresh()
+        scheduler.runPending()
+        assertEquals(3, registrations)
+        monitor.refresh(afterWake = true)
+        monitor.refresh(afterWake = true)
+        scheduler.runPending()
+        assertEquals(4, registrations)
+        monitor.stop()
+        scheduler.runPending()
+        assertEquals(4, registrations)
+        assertEquals(4, closed)
+    }
+
+    @Test
+    fun `a dequeued block recheck cannot replace the next monitor registration`() {
+        val scheduler = RecordingScheduler()
+        var registrations = 0
+        var closed = 0
+        val monitor = VpnNetworkMonitor(
+            source = { UnderlyingNetworkObservation(UnderlyingNetworkAvailability.Blocked) },
+            scheduler = scheduler, debounceMillis = 25L,
+            register = { registrations++; AutoCloseable { closed++ } },
+        )
+        monitor.start { }
+        monitor.refresh()
+        val obsolete = scheduler.takePending().single()
+        monitor.start { }
+        monitor.refresh()
+        obsolete()
+        assertEquals(2, registrations)
+        assertEquals(1, closed)
+        scheduler.runPending()
+        assertEquals(3, registrations)
+        monitor.stop()
+        assertEquals(3, closed)
+    }
+
+    @Test
+    fun `a failed UID block renewal uses the normal callback registration retry`() {
+        val scheduler = RecordingScheduler()
+        var registrations = 0
+        var closed = 0
+        val emitted = mutableListOf<UnderlyingNetworkAvailability>()
+        val monitor = VpnNetworkMonitor(
+            source = {
+                if (registrations < 3) UnderlyingNetworkObservation(UnderlyingNetworkAvailability.Blocked)
+                else observation(UnderlyingNetworkAvailability.Validated, "cell")
+            },
+            scheduler = scheduler, debounceMillis = 25L,
+            register = { if (++registrations == 2) null else AutoCloseable { closed++ } },
+        )
+        monitor.start { emitted += it.availability }
+        monitor.refresh()
+        scheduler.runPending()
+        assertEquals(2, registrations)
+        assertEquals(UnderlyingNetworkAvailability.Blocked, emitted.last())
+        scheduler.runPending()
+        scheduler.runPending()
+        assertEquals(3, registrations)
+        assertEquals(UnderlyingNetworkAvailability.Validated, emitted.last())
+        monitor.stop()
+        assertEquals(2, closed)
+    }
+
+    @Test
+    fun `registration failure samples the network and retries until registered or stopped`() {
+        val scheduler = RecordingScheduler()
+        var registrations = 0
+        var closed = 0
+        var online = false
+        val observed = mutableListOf<UnderlyingNetworkAvailability>()
+        val monitor = VpnNetworkMonitor(
+            source = {
+                if (online) observation(UnderlyingNetworkAvailability.Validated, "cell")
+                else UnderlyingNetworkObservation(UnderlyingNetworkAvailability.None)
+            },
+            scheduler = scheduler,
+            debounceMillis = 25L,
+            register = { if (++registrations == 3) AutoCloseable { closed++ } else null },
+        )
+        monitor.start { observed += it.availability }
+        scheduler.runPending()
+        assertEquals(2, registrations)
+        assertEquals(listOf(UnderlyingNetworkAvailability.None), observed)
+        online = true
+        scheduler.runPending()
+        assertEquals(3, registrations)
+        assertEquals(UnderlyingNetworkAvailability.Validated, observed.last())
+        val before = observed.size
+        scheduler.runPending()
+        assertEquals(before, observed.size)
+        monitor.stop()
+        assertEquals(1, closed)
+        monitor.start { error("stale registration") }
+        monitor.stop()
+        scheduler.runPending()
+        assertEquals(4, registrations)
     }
 
     @Test
@@ -247,9 +385,11 @@ private class RecordingScheduler : DelayedTaskScheduler {
         pending.remove(owner)
     }
 
-    fun runPending() {
+    fun takePending(): List<() -> Unit> {
         val tasks = pending.values.toList()
         pending.clear()
-        tasks.forEach { it() }
+        return tasks
     }
+
+    fun runPending() = takePending().forEach { it() }
 }

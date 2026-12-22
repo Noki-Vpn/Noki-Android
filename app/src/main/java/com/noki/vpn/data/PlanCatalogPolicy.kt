@@ -6,18 +6,22 @@ object PlanCatalogPolicy {
         val discount: String?,
     )
 
+    fun isPurchasable(plan: PlanSummary): Boolean {
+        fun isFree(value: String) = value.trim().substringBefore('-').substringBefore('_').equals("free", true)
+        return plan.monthlyPriceRub > 0 && !isFree(plan.tier) && !isFree(plan.code)
+    }
+
     fun visiblePlans(
         plans: List<PlanSummary>,
         cycle: BillingCycle,
     ): List<PlanSummary> {
-        val visible = plans.filter { plan ->
-            plan.tier.equals("free", ignoreCase = true) ||
-                when (cycle) {
-                    BillingCycle.MONTHLY -> plan.yearlyMonthlyPriceRub == null
-                    BillingCycle.YEARLY -> plan.yearlyMonthlyPriceRub != null
-                }
-        }
-        return visible.ifEmpty { plans }
+        val paid = plans.filter(::isPurchasable)
+        return paid.filter { plan ->
+            when (cycle) {
+                BillingCycle.MONTHLY -> plan.yearlyMonthlyPriceRub == null
+                BillingCycle.YEARLY -> plan.yearlyMonthlyPriceRub != null
+            }
+        }.ifEmpty { paid }
     }
 
     fun monthlyPriceRub(

@@ -61,7 +61,6 @@ internal fun AppUiRuntime.persistDeviceSession() {
 internal fun AppUiRuntime.persistLogoutState(state: AppUiState) {
     repository.updateSettings { latest ->
         latest.copy(
-            profile = state.profile,
             userProfile = state.userProfile,
             backendDeviceKey = backendDeviceKey,
             backendDeviceId = backendDeviceId,
@@ -99,6 +98,8 @@ internal fun AppUiRuntime.launchBackendRefresh(
     val requestDeviceAccessRole = backendDeviceAccessRole
     val requestClientLatencies = clientLatencyByTarget
     val requestAndroidUpdateRevision = androidUpdateRevision
+    fun stillCurrent() = isCurrentBackendRefresh(owner, attempt) &&
+        backendDeviceId == requestDeviceId && backendDeviceKey == requestDeviceKey
     backendRefreshJob = scope.launch {
         val apiStartedAt = SystemClock.elapsedRealtime()
         try {
@@ -114,18 +115,19 @@ internal fun AppUiRuntime.launchBackendRefresh(
                     ),
                 )
             }
-            if (!isCurrentBackendRefresh(owner, attempt)) return@launch
+            if (!stillCurrent()) return@launch
             applyBackendSyncResult(
                 result = result,
                 trigger = trigger,
                 refreshClientLatency = refreshClientLatency,
                 apiStartedAt = apiStartedAt,
                 preserveAndroidUpdate = requestAndroidUpdateRevision != androidUpdateRevision,
+                requested = requestState,
             )
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {
-            if (!isCurrentBackendRefresh(owner, attempt)) return@launch
+            if (!stillCurrent()) return@launch
             handleBackendRefreshFailure(
                 error = error,
                 trigger = trigger,
@@ -136,6 +138,9 @@ internal fun AppUiRuntime.launchBackendRefresh(
             if (backendRefreshRequestTracker.isCurrent(owner, attempt.epoch)) {
                 backendRefreshJob = null
                 backendRefreshTrigger = null
+                if (trigger == BackendRefreshTrigger.UserRefresh && uiState.isRefreshingData) {
+                    uiState = uiState.copy(isRefreshingData = false)
+                }
             }
         }
     }
@@ -147,6 +152,7 @@ internal fun AppUiRuntime.applyBackendSyncResult(
     refreshClientLatency: Boolean,
     apiStartedAt: Long,
     preserveAndroidUpdate: Boolean,
+    requested: AppUiState = uiState,
 ) {
     applyBackendSyncMetadata(result)
     val merged = BackendSyncCoordinator.withCachedClientLatencies(
@@ -154,14 +160,28 @@ internal fun AppUiRuntime.applyBackendSyncResult(
             latest = uiState,
             patch = result.patch,
             preserveAndroidUpdate = preserveAndroidUpdate,
+            requested = requested,
         ),
         clientLatencyByTarget = clientLatencyByTarget,
     )
+    val disableYoutube = merged.userProfile.isFreePlan && merged.advancedSettings.youtubeNoAdsEnabled
+    val accessChanged = uiState.currentDeviceAccessRole != merged.currentDeviceAccessRole ||
+        uiState.userProfile.selectedPlanCode != merged.userProfile.selectedPlanCode ||
+        uiState.userProfile.selectedPlanCodeRaw != merged.userProfile.selectedPlanCodeRaw ||
+        uiState.userProfile.selectedPlanTier != merged.userProfile.selectedPlanTier
+    if (trigger != BackendRefreshTrigger.Stats || accessChanged || disableYoutube) {
+        if (trigger == BackendRefreshTrigger.Stats || merged.connectionState == VpnConnectionState.CONNECTED ||
+            merged.connectionState == VpnConnectionState.CONNECTING
+        ) {
+            repository.updateSettings { BackendSyncStateReducer.mergeAccount(it, merged, backendDeviceId) }
+        } else {
+            persistBackendState(merged)
+        }
+    }
     when (trigger) {
         BackendRefreshTrigger.Stats -> {
             val statsState = merged.copy(dailyStats = repository.loadDailyStats())
-            if (statsState.userProfile.isFreePlan && statsState.advancedSettings.youtubeNoAdsEnabled) {
-                persistBackendState(statsState)
+            if (disableYoutube) {
                 applyAndPersist(statsState)
             } else uiState = withFreeTrafficLimitNotice(statsState)
             maybeUploadLogsAutomatically()
@@ -172,14 +192,12 @@ internal fun AppUiRuntime.applyBackendSyncResult(
 
         BackendRefreshTrigger.UserRefresh -> {
             recordAppLog("backend", message = "bootstrap_success", apiResponseTimeMs = elapsedSince(apiStartedAt))
-            persistBackendState(merged)
             applyAndPersist(merged.copy(isRefreshingData = false))
             startBackendPostSyncSideEffects(merged, refreshClientLatency)
         }
 
         BackendRefreshTrigger.Initial -> {
             recordAppLog("backend", message = "bootstrap_success", apiResponseTimeMs = elapsedSince(apiStartedAt))
-            persistBackendState(merged)
             applyAndPersist(merged)
             startBackendPostSyncSideEffects(merged, refreshClientLatency = true)
         }

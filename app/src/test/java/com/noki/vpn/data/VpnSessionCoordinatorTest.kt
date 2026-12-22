@@ -1,5 +1,9 @@
 package com.noki.vpn.data
 
+import java.time.Duration
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -9,10 +13,52 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class VpnSessionCoordinatorTest {
+    @Test
+    fun `deep sleep expires both cached and in flight direct sessions on the same network`() = runBlocking {
+        val coordinator = VpnSessionCoordinator(
+            context = RuntimeEnvironment.getApplication(), repository = FakeVpnSessionStore(),
+            backendApi = FakeVpnSessionApi(), challengeSigner = { "signature" }, startupTcpPrecheck = { true },
+        )
+        val settings = DefaultStoredSettingsFactory.create().copy(
+            backendDeviceId = "device-id", backendDeviceKey = "device-key",
+            advancedSettings = AdvancedSettings(ruRelayEnabled = false),
+            userProfile = UserProfile(serverSelectionMode = ServerSelectionMode.SERVER, selectedNodeId = "node-de-2"),
+        )
+        val release = CompletableDeferred<Unit>()
+        var requests = 0
+        val start = VpnStartCoordinator(VpnStartCoordinator.VpnSessionPreparer { token, input, devices, selection ->
+            requests++
+            if (requests == 3) release.await()
+            coordinator.prepare(token, input, devices, selection)
+        }, networkSignature = { "same-wifi" })
+        suspend fun connect() {
+            val result = start.resolveStart("sleep-test", settings, emptyList(), allowCachedFallback = false)
+            assertTrue(result is VpnStartCoordinator.StartDecision.FreshSession)
+        }
+
+        start.prepareInAdvance("sleep-test", settings, emptyList())
+        ShadowSystemClock.simulateDeepSleep(Duration.ofMinutes(2))
+        connect()
+        assertEquals(2, requests)
+
+        val old = async(start = CoroutineStart.UNDISPATCHED) {
+            start.prepareInAdvance("sleep-test", settings, emptyList())
+        }
+        ShadowSystemClock.simulateDeepSleep(Duration.ofMinutes(2))
+        val current = async(start = CoroutineStart.UNDISPATCHED) { connect() }
+        assertEquals(4, requests)
+        current.await()
+        release.complete(Unit)
+        old.await()
+        connect()
+        assertEquals(5, requests)
+    }
+
     @Test fun `manual Romania Naive prepares a fresh Naive session with TLS and its own credentials`() = runBlocking {
         val endpoint = org.json.JSONObject().put("code", "ro-naive").put("node_id", "node-ro")
             .put("entry_host", "ro.example.test").put("entry_port", 9443).put("server_name", "ro.example.test")

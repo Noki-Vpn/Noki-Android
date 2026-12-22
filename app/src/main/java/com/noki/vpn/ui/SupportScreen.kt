@@ -1,30 +1,14 @@
 package com.noki.vpn.ui
 
+import androidx.compose.ui.platform.LocalFocusManager
 import android.content.Context
 import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -32,32 +16,31 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.ArrowUpward
-import androidx.compose.material.icons.rounded.Forum
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
-import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.DoneAll
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -70,41 +53,42 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import coil3.compose.AsyncImage
+import coil3.request.CachePolicy
+import coil3.request.ImageRequest
+import com.noki.vpn.AppBroadcastNotifier
 import com.noki.vpn.AppUiState
 import com.noki.vpn.R
-import com.noki.vpn.SupportChatState
-import com.noki.vpn.AppBroadcastNotifier
-import com.noki.vpn.data.AppLanguage
-import com.noki.vpn.data.BackendSupportMessage
-import com.noki.vpn.data.BackendSupportAttachment
-import com.noki.vpn.data.canOpenSupportAttachment
 import com.noki.vpn.SupportChatFiles
-import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
-import coil3.request.CachePolicy
+import com.noki.vpn.SupportChatState
+import com.noki.vpn.data.AppLanguage
+import com.noki.vpn.data.BackendSupportAttachment
+import com.noki.vpn.data.BackendSupportMessage
+import com.noki.vpn.data.canOpenSupportAttachment
 import com.styropyr0.prismal.sources.PrismalGlassLayer
 import com.styropyr0.prismal.sources.prismalGlassLayer
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun SupportScreen(
@@ -117,7 +101,7 @@ fun SupportScreen(
     onRefreshChat: (Boolean) -> Unit = {},
     onDraftChanged: (String) -> Unit = {},
     onSendMessage: () -> Unit = {},
-    onPickAttachment: () -> Unit = {},
+    onPickAttachment: (mediaOnly: Boolean) -> Unit = {},
     onRemoveAttachment: (String) -> Unit = {},
     onPreviewAttachment: (BackendSupportAttachment) -> Unit = {},
     onOpenAttachment: (BackendSupportAttachment) -> Unit = {},
@@ -152,7 +136,10 @@ fun SupportScreen(
             .then(if (showBackground) Modifier.background(SettingsBgBase) else Modifier)
             .statusBarsPadding(),
     ) {
-        val metrics = nokiAdaptiveMetrics(maxWidth)
+        val metrics = if (isTelevision) {
+            val width = if (state.supportChat.isOpen) maxWidth.coerceAtMost(680.dp) else maxWidth
+            NokiAdaptiveMetrics((maxWidth - width) / 2, width, 1f)
+        } else nokiAdaptiveMetrics(maxWidth)
         if (showBackground) {
             Box(Modifier.fillMaxSize().then(if (effectiveGlass) Modifier.prismalGlassLayer(sharedBackdrop) else Modifier)) {
                 HomeBackground(liveGlassEnabled = effectiveGlass)
@@ -184,37 +171,49 @@ private fun SupportContactContent(
     val language = state.personalizationSettings.language
     val context = LocalContext.current
     val email = "noki_support@ykino.tech"
-    Box(
-        modifier = Modifier.fillMaxSize().padding(horizontal = metrics.contentStart),
-    ) {
-        SupportLabel(tr(language, "Поддержка", "Support"), 24,
-            modifier = Modifier.fillMaxWidth().padding(top = metrics.dp(48f), start = 18.dp, end = 18.dp))
-        Box(Modifier.fillMaxSize().padding(top = metrics.dp(96f), bottom = metrics.dp(110f)), contentAlignment = Alignment.Center) {
+    BoxWithConstraints(Modifier.fillMaxSize().navigationBarsPadding().padding(horizontal = metrics.contentStart)) {
+        val tv = isTelevision
+        val compact = !tv && maxHeight < 610.dp
         Column(
-            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(metrics.dp(14f)),
+            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(top = 8.dp, bottom = metrics.bottomNavigationSpace + 20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            SupportChannelCard(
-                title = tr(language, "Онлайн-чат", "Online chat"),
-                primary = true, metrics = metrics, backdrop = backdrop, liveGlassEnabled = liveGlassEnabled,
-                icon = { Icon(Icons.Rounded.Forum, null, tint = SettingsAccentPrimary, modifier = Modifier.size(26.dp)) },
-                onClick = onOpenChat,
-            )
-            SupportChannelCard(
-                title = "Telegram", subtitle = "@NokiSupport", metrics = metrics, backdrop = backdrop,
-                liveGlassEnabled = liveGlassEnabled,
-                icon = { Icon(painterResource(R.drawable.support_telegram), null, tint = Color.Unspecified, modifier = Modifier.size(29.dp)) },
-                onClick = { openTelegramSupport(context, language) },
-            )
-            SupportChannelCard(
-                title = tr(language, "Электронная почта", "Email"), subtitle = email, metrics = metrics,
-                backdrop = backdrop, liveGlassEnabled = liveGlassEnabled,
-                icon = { Icon(painterResource(R.drawable.security_email_icon), null, tint = SettingsAccentSecondary, modifier = Modifier.size(27.dp)) },
-                onClick = {
-                    launchSupportIntent(context, Intent(Intent.ACTION_SENDTO, "mailto:$email".toUri()).putExtra(Intent.EXTRA_EMAIL, arrayOf(email)), language)
-                },
-            )
-        }
+            NokiHeader(tr(language, "Поддержка", "Support"))
+            NokiSections(14.dp, first = {
+                if (!compact) {
+                    Spacer(Modifier.height((this@BoxWithConstraints.maxHeight * (if (tv) .1f else .05f)).coerceAtMost(54.dp)))
+                    Box(Modifier.size(64.dp).background(NokiAccentPrimary.copy(alpha = .14f), RoundedCornerShape(22.dp)),
+                        contentAlignment = Alignment.Center) {
+                        FigmaSvgAsset(R.raw.account_support, 22, 24, Modifier.size(28.dp))
+                    }
+                }
+                Text(tr(language, "Как удобнее связаться?", "How can we help?"), color = NokiTextPrimary,
+                    fontSize = if (tv) 26.sp else 21.sp, modifier = Modifier.padding(bottom = if (compact) 2.dp else 40.dp))
+            }, second = {
+                SupportChannelCard(
+                    title = tr(language, "Онлайн-чат", "Online chat"),
+                    subtitle = tr(language, "Написать в приложении", "Message us in the app"),
+                    primary = true, metrics = metrics, backdrop = backdrop, liveGlassEnabled = liveGlassEnabled,
+                    icon = { Icon(Icons.Rounded.Forum, null, tint = SettingsAccentPrimary, modifier = Modifier.size(26.dp)) },
+                    onClick = onOpenChat,
+                )
+                SupportChannelCard(
+                    title = "Telegram", subtitle = "@NokiSupport", metrics = metrics, backdrop = backdrop,
+                    liveGlassEnabled = liveGlassEnabled,
+                    icon = { Icon(painterResource(R.drawable.support_telegram), null, tint = Color.Unspecified, modifier = Modifier.size(29.dp)) },
+                    onClick = { openTelegramSupport(context, language) },
+                )
+                SupportChannelCard(
+                    title = tr(language, "Электронная почта", "Email"), subtitle = email, metrics = metrics,
+                    backdrop = backdrop, liveGlassEnabled = liveGlassEnabled,
+                    icon = { Icon(painterResource(R.drawable.security_email_icon), null, tint = SettingsAccentSecondary, modifier = Modifier.size(27.dp)) },
+                    onClick = {
+                        launchSupportIntent(context, Intent(Intent.ACTION_SENDTO, "mailto:$email".toUri()).putExtra(Intent.EXTRA_EMAIL, arrayOf(email)), language)
+                    },
+                )
+            })
         }
     }
 }
@@ -236,20 +235,21 @@ private fun SupportChannelCard(
             .nokiSettingsActionGlassSurface(
                 shape = shape, backdrop = backdrop, liveGlassEnabled = liveGlassEnabled,
                 scale = metrics.contentScale,
-                surfaceColor = if (primary) Color(0xFF173A3B).copy(alpha = 0.84f) else NokiSettingsActionGlassStyle.surfaceColor,
+                surfaceColor = if (primary) NokiControlSelected else NokiGlassTint,
+                simpleSurfaceColor = NokiSimplePanel,
             )
             .border(0.7.dp, if (primary) SettingsAccentPrimary.copy(alpha = 0.3f) else SettingsStroke.copy(alpha = 0.55f), shape)
-            .clip(shape).clickable(onClick = onClick)
+            .clip(shape).nokiClick(shape = shape, onClick = onClick)
             .heightIn(min = 90.dp).padding(18.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(48.dp).clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = 0.045f)), contentAlignment = Alignment.Center) { icon() }
+        Box(Modifier.size(38.dp).clip(RoundedCornerShape(13.dp)).background(Color.White.copy(alpha = 0.045f)), contentAlignment = Alignment.Center) { icon() }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            SupportLabel(title, 18, FontWeight.SemiBold)
+            SupportLabel(title, 16, FontWeight.Medium)
             if (subtitle != null) SupportLabel(subtitle, 14, color = SettingsTextSecondary)
         }
-        Icon(Icons.AutoMirrored.Rounded.ArrowForward, null, tint = if (primary) SettingsAccentPrimary else SettingsTextMuted, modifier = Modifier.size(20.dp))
+        NokiChevron()
     }
 }
 
@@ -264,12 +264,36 @@ private fun SupportChatContent(
     onRefresh: (Boolean) -> Unit,
     onDraftChanged: (String) -> Unit,
     onSend: () -> Unit,
-    onPickAttachment: () -> Unit,
+    onPickAttachment: (mediaOnly: Boolean) -> Unit,
     onRemoveAttachment: (String) -> Unit,
     onPreviewAttachment: (BackendSupportAttachment) -> Unit,
     onOpenAttachment: (BackendSupportAttachment) -> Unit,
     onSaveAttachment: (BackendSupportAttachment) -> Unit,
 ) {
+    var pickSource by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
+    val canAttach = !chat.isSending && !chat.isPreparingAttachment && chat.pendingAttachments.size < 10
+    if (pickSource) {
+        fun choose(mediaOnly: Boolean) {
+            pickSource = false
+            if (canAttach) onPickAttachment(mediaOnly)
+        }
+        NokiSheet(tr(language, "Прикрепить", "Attach"), language, { pickSource = false }) {
+            NokiPanel {
+                NokiRow(tr(language, "Фото и видео", "Photos and videos"), { choose(mediaOnly = true) },
+                    enabled = canAttach, leading = {
+                        Icon(painterResource(R.drawable.personalization_avatar_gallery_icon), null,
+                            Modifier.size(22.dp), tint = NokiTextPrimary)
+                    })
+                NokiRule()
+                NokiRow(tr(language, "Файлы", "Files"), { choose(mediaOnly = false) },
+                    enabled = canAttach, leading = {
+                        Icon(Icons.AutoMirrored.Rounded.InsertDriveFile, null,
+                            Modifier.size(22.dp), tint = NokiTextPrimary)
+                    })
+            }
+        }
+    }
     val canSend = (chat.draft.isNotBlank() || chat.pendingAttachments.isNotEmpty()) && !chat.isSending && !chat.isPreparingAttachment
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -339,7 +363,7 @@ private fun SupportChatContent(
                 TextButton(
                     onClick = { scope.launch { list.animateScrollToItem(0) } },
                     modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)
-                        .background(SettingsBgSoft, RoundedCornerShape(24.dp))
+                        .nokiPanelSurface(RoundedCornerShape(24.dp))
                         .border(1.dp, SettingsAccentPrimary.copy(alpha = 0.3f), RoundedCornerShape(24.dp)),
                 ) {
                     SupportLabel(tr(language, "Новые сообщения", "New messages"), 14, color = SettingsAccentPrimary)
@@ -358,7 +382,7 @@ private fun SupportChatContent(
         }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           items(chat.pendingAttachments, key = { it.path }) { attachment ->
-            Row(Modifier.width(220.dp).padding(top = 8.dp).clip(RoundedCornerShape(16.dp)).background(SettingsBgSoft).padding(start = 12.dp),
+            Row(Modifier.width(220.dp).padding(top = 8.dp).nokiPanelSurface(RoundedCornerShape(16.dp)).padding(start = 12.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Icon(Icons.AutoMirrored.Rounded.InsertDriveFile, null, tint = SettingsAccentPrimary, modifier = Modifier.size(24.dp))
                 Column(Modifier.weight(1f)) {
@@ -374,12 +398,12 @@ private fun SupportChatContent(
         Row(
             Modifier.fillMaxWidth().padding(bottom = 12.dp, top = 8.dp)
                 .nokiSettingsPanelGlassSurface(RoundedCornerShape(50), backdrop, liveGlassEnabled = liveGlassEnabled,
-                    surfaceColor = SettingsBgLighter.copy(alpha = 0.94f), blurAndLensEnabled = false)
+                    surfaceColor = NokiGlassTint)
                 .padding(4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            IconButton(onClick = onPickAttachment, enabled = !chat.isSending && !chat.isPreparingAttachment && chat.pendingAttachments.size < 10,
+            IconButton(onClick = { focusManager.clearFocus(); pickSource = true }, enabled = canAttach,
                 modifier = Modifier.size(48.dp)) {
                 Icon(Icons.Rounded.AttachFile, tr(language, "Прикрепить медиа или файл", "Attach media or a file"), tint = SettingsTextSecondary, modifier = Modifier.size(23.dp))
             }
@@ -427,9 +451,10 @@ private fun SupportMessageBubble(message: BackendSupportMessage, maxWidth: Dp, c
     Column(Modifier.fillMaxWidth(), horizontalAlignment = if (fromSupport) Alignment.Start else Alignment.End) {
         Column(
             Modifier.widthIn(max = maxWidth).clip(shape)
-                .background(if (fromSupport) SettingsBgSoft else Color(0xFF19433F))
+                .background(if (fromSupport) nokiPanelColor(SettingsBgSoft) else NokiAccentPrimary.copy(alpha = .24f).compositeOver(NokiBgBase))
                 .border(0.6.dp, if (fromSupport) SettingsStroke else SettingsAccentPrimary.copy(alpha = 0.16f), shape)
-                .combinedClickable(onClick = { copyMenu = false }, onLongClick = { if (message.content.isNotBlank()) copyMenu = true },
+                .nokiFocus(shape).combinedClickable(interactionSource = null, indication = null,
+                    onClick = { copyMenu = false }, onLongClick = { if (message.content.isNotBlank()) copyMenu = true },
                     onLongClickLabel = tr(language, "Копировать сообщение", "Copy message"))
                 .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -446,7 +471,8 @@ private fun SupportMessageBubble(message: BackendSupportMessage, maxWidth: Dp, c
                     tr(language, if (message.status == "read") "Прочитано поддержкой" else "Отправлено", if (message.status == "read") "Read by support" else "Sent"),
                     tint = if (message.status == "read") SettingsAccentPrimary else SettingsTextSecondary, modifier = Modifier.size(15.dp))
             }
-            DropdownMenu(expanded = copyMenu, onDismissRequest = { copyMenu = false }) {
+            DropdownMenu(expanded = copyMenu, onDismissRequest = { copyMenu = false },
+                containerColor = nokiPanelColor(NokiBgLighter), shape = NokiUiKitPolicy.fieldShape) {
                 DropdownMenuItem(text = { SupportLabel(tr(language, "Копировать", "Copy"), 14) }, onClick = {
                     (context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager)
                         .setPrimaryClip(android.content.ClipData.newPlainText("Noki", message.content))
@@ -479,7 +505,7 @@ private fun SupportAttachmentTile(attachment: BackendSupportAttachment, path: St
                 if (!SupportChatFiles.isAvailable(context, path)) onPreview(attachment)
             },
                 contentScale = ContentScale.Crop, modifier = Modifier.fillMaxWidth().height(150.dp).clip(RoundedCornerShape(10.dp))
-                    .clickable(enabled = !loading) { onOpen(attachment) })
+                    .nokiClick(enabled = !loading) { onOpen(attachment) })
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(if (attachment.type == "video") Icons.Rounded.Movie else Icons.AutoMirrored.Rounded.InsertDriveFile,
@@ -506,7 +532,7 @@ private fun SupportAttachmentTile(attachment: BackendSupportAttachment, path: St
 private fun SupportChatError(error: String, language: AppLanguage, onRetry: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(16.dp))
-            .background(SettingsBgSoft).padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            .nokiPanelSurface(RoundedCornerShape(18.dp)).padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         SupportLabel(error, 13, color = SettingsTextPrimary, modifier = Modifier.weight(1f))

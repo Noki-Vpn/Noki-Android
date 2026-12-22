@@ -119,12 +119,16 @@ internal data class RuntimeSettingsSyncKey(
     val serverSelectionMode: com.noki.vpn.data.ServerSelectionMode,
     val selectedNodeId: String,
     val selectedPlanCode: com.noki.vpn.data.PlanCode,
+    val selectedPlanCodeRaw: String,
+    val deviceAccessRole: String,
     val protocol: com.noki.vpn.data.VpnProtocol,
     val endpointSelectionMode: com.noki.vpn.data.EndpointSelectionMode,
     val manualEndpointCode: String,
     val manualEndpointGroupKey: String,
     val endpointOptions: List<com.noki.vpn.data.VpnEndpointOption>,
     val gamingModeEnabled: Boolean,
+    val ruRelayEnabled: Boolean,
+    val multiHop: com.noki.vpn.data.MultiHopSettings,
 )
 
 internal fun runtimeSettingsSyncKey(state: AppUiState): RuntimeSettingsSyncKey = RuntimeSettingsSyncKey(
@@ -133,12 +137,16 @@ internal fun runtimeSettingsSyncKey(state: AppUiState): RuntimeSettingsSyncKey =
     serverSelectionMode = state.userProfile.serverSelectionMode,
     selectedNodeId = state.userProfile.selectedNodeId,
     selectedPlanCode = state.userProfile.selectedPlanCode,
+    selectedPlanCodeRaw = state.userProfile.selectedPlanCodeRaw,
+    deviceAccessRole = state.currentDeviceAccessRole,
     protocol = state.advancedSettings.protocol,
     endpointSelectionMode = state.advancedSettings.endpointSelectionMode,
     manualEndpointCode = state.advancedSettings.manualEndpointCode,
     manualEndpointGroupKey = state.advancedSettings.manualEndpointGroupKey,
     endpointOptions = state.endpointOptions,
     gamingModeEnabled = state.advancedSettings.gamingModeEnabled,
+    ruRelayEnabled = state.advancedSettings.ruRelayEnabled,
+    multiHop = state.advancedSettings.multiHop,
 )
 
 internal fun applyRuntimeOwnedSettingsSnapshot(
@@ -158,7 +166,7 @@ internal fun applyRuntimeOwnedSettingsSnapshot(
         manualEndpointCode = stored.advancedSettings.manualEndpointCode,
         manualEndpointGroupKey = stored.advancedSettings.manualEndpointGroupKey,
     ),
-    currentDeviceAccessRole = stored.backendDeviceAccessRole.ifBlank { "owner" },
+    currentDeviceAccessRole = stored.backendDeviceAccessRole.ifBlank { current.currentDeviceAccessRole },
 )
 
 internal fun AppUiRuntime.syncRuntimeSettingsFromRepository() {
@@ -183,8 +191,8 @@ internal fun AppUiRuntime.syncRuntimeSettingsFromRepository() {
             authSessionCoordinator.restore(stored)
             backendDeviceKey = stored.backendDeviceKey
             backendDeviceId = stored.backendDeviceId
-            backendDeviceAccessRole = stored.backendDeviceAccessRole.ifBlank { "owner" }
             uiState = applyRuntimeOwnedSettingsSnapshot(uiState, stored)
+            backendDeviceAccessRole = uiState.currentDeviceAccessRole
         } catch (cancelled: CancellationException) {
             throw cancelled
         } finally {

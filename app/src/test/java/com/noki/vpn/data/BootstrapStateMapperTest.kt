@@ -187,7 +187,8 @@ class BootstrapStateMapperTest {
         assertEquals("О тарифе", settings.planActionLabel)
         assertFalse(account.isFree)
         assertEquals(AccountPlanTitleStyle.BackendMetallic, account.planTitleStyle)
-        assertEquals(listOf("free"), PlanCatalogPolicy.visiblePlans(mapped.plans, BillingCycle.MONTHLY).map { it.code })
+        assertEquals(listOf("free"), mapped.plans.map { it.code })
+        assertTrue(PlanCatalogPolicy.visiblePlans(mapped.plans, BillingCycle.MONTHLY).isEmpty())
     }
 
     @Test

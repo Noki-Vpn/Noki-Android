@@ -5,21 +5,26 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.Text
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.runtime.Composable
@@ -33,15 +38,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.styropyr0.prismal.sources.PrismalGlassLayer
 import com.styropyr0.prismal.sources.prismalGlassLayer
@@ -51,13 +53,10 @@ import com.noki.vpn.MainViewModel
 import com.noki.vpn.data.AppFilterPolicy
 import kotlinx.coroutines.delay
 
-private val AppFilterBgBase = Color(0xFF07111A)
-internal val AppFilterBgLighter = Color(0xFF0D1B2A)
-internal val AppFilterTextPrimary = Color(0xFFF4FBFF)
-internal val AppFilterTextSecondary = Color(0xFF9FB6C5)
-internal val AppFilterAccentPrimary = Color(0xFF7AE7C7)
-internal val AppFilterDanger = Color(0xFFFF6B72)
-internal val AppFilterStroke = Color(0xFF29404E)
+private val AppFilterBgBase = NokiBgBase
+internal val AppFilterTextPrimary = NokiTextPrimary
+internal val AppFilterTextSecondary = NokiTextSecondary
+internal val AppFilterAccentPrimary = NokiAccentPrimary
 private val AppFilterNoFontPaddingTextStyle = TextStyle(
     platformStyle = PlatformTextStyle(includeFontPadding = false),
 )
@@ -93,16 +92,16 @@ fun AppFilterScreen(
                 .statusBarsPadding()
                 .imePadding(),
         ) {
-            val metrics = nokiAdaptiveMetrics(maxWidth)
-            val density = LocalDensity.current
-            val contentTop = metrics.dp(58f)
-            val navBarBottomInset = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
-            val bottomNavTop = maxHeight - navBarBottomInset - metrics.dp(20f) -
-                if (onDone == null) metrics.dp(60f) else 0.dp
-            val contentHeight = (
-                bottomNavTop - contentTop - metrics.dp(NokiUiKitPolicy.appFilterApplyBottomClearanceDp)
-                    + metrics.dp(NokiUiKitPolicy.appFilterContentBottomExtensionDp)
-            ).coerceAtLeast(0.dp)
+            val tv = isTelevision && maxWidth >= 720.dp
+            val metrics = primaryMetrics(if (tv) maxWidth / 2 else maxWidth)
+            val compact = maxHeight < 540.dp
+            val editing = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+            val showFilters = !editing || maxHeight >= 380.dp
+            val clearance = when {
+                onDone != null || editing -> 12.dp
+                compact -> metrics.bottomNavigationSpace + 8.dp
+                else -> metrics.bottomNavigationSpace + 20.dp
+            }
             val visibleApps = remember(state.installedApps, query, hideSystemApps) {
                 AppFilterPolicy.visibleApps(
                     apps = state.installedApps,
@@ -122,100 +121,76 @@ fun AppFilterScreen(
                 }
             }
 
-            Box(modifier = Modifier.fillMaxSize()) {
-                Column(
-                    modifier = Modifier
-                        .offset(x = metrics.contentStart, y = contentTop)
-                        .width(metrics.contentWidth)
-                        .height(contentHeight),
-                    verticalArrangement = Arrangement.spacedBy(metrics.dp(17f)),
-                ) {
-                    AppSearchField(
-                        value = query,
-                        onValueChange = { query = it },
-                        backdrop = backdrop,
-                        liveGlassEnabled = liveGlassEnabled,
-                        placeholder = tr(language, "Поиск приложений", "Search apps"),
-                    )
-                    AppSystemAppsToggle(
-                        checked = hideSystemApps,
-                        language = language,
-                        backdrop = backdrop,
-                        liveGlassEnabled = liveGlassEnabled,
-                        onCheckedChange = { hideSystemApps = it },
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (state.isLoadingInstalledApps) {
-                            CircularProgressIndicator(color = AppFilterAccentPrimary)
-                        } else {
-                            LazyColumn(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .clipToBounds(),
-                                verticalArrangement = Arrangement.spacedBy(metrics.dp(9f)),
-                            ) {
-                                items(
-                                    items = visibleApps,
-                                    key = { it.packageName },
-                                    contentType = { "app-filter-row" },
-                                ) { app ->
-                                    AppFilterRow(
-                                        app = app,
-                                        selected = app.packageName in state.selectedPackages,
-                                        backdrop = backdrop,
-                                        liveGlassEnabled = liveGlassEnabled,
-                                        onClick = { viewModel.togglePackageSelection(app.packageName) },
-                                    )
-                                }
-                                if (visibleApps.isEmpty()) {
-                                    item(contentType = "app-filter-empty") {
-                                        AppFilterEmptyState(
-                                            text = tr(language, "Приложения не найдены", "No apps found"),
-                                        )
+            Column(
+                Modifier.align(Alignment.TopCenter).width(if (tv) maxWidth else metrics.contentWidth)
+                    .fillMaxHeight().navigationBarsPadding()
+                    .padding(top = 8.dp, bottom = clearance),
+                verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 14.dp),
+            ) {
+                if (onDone == null && (!compact || (tv && !editing))) {
+                    NokiHeader(tr(language, "Выбор приложений", "Choose apps"), viewModel::goBack)
+                }
+                @Composable fun Filters() {
+                    AppSearchField(query, { query = it }, tr(language, "Поиск приложений", "Search apps"),
+                        backdrop, liveGlassEnabled)
+                    if (showFilters) {
+                        AppSystemAppsToggle(hideSystemApps, language, backdrop, liveGlassEnabled) { hideSystemApps = it }
+                    }
+                }
+                @Composable fun ColumnScope.AppList() {
+                    if (showFilters) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+                            Text(tr(language, "Приложения", "Apps"), Modifier.weight(1f), color = NokiTextSecondary, fontSize = 14.sp)
+                            Text(tr(language, "Выбрано ${state.selectedPackages.size}", "${state.selectedPackages.size} selected"),
+                                color = NokiAccentPrimary, fontSize = 13.sp)
+                        }
+                    }
+                    Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.TopCenter) {
+                        when {
+                            state.isLoadingInstalledApps -> CircularProgressIndicator(color = AppFilterAccentPrimary)
+                            visibleApps.isEmpty() -> AppFilterEmptyState(tr(language, "Приложения не найдены", "No apps found"))
+                            else -> NokiPanel(backdrop = backdrop.takeIf { liveGlassEnabled }) {
+                                LazyColumn(Modifier.fillMaxWidth()) {
+                                    itemsIndexed(visibleApps, key = { _, app -> app.packageName }) { index, app ->
+                                        if (index > 0) NokiRule()
+                                        AppFilterRow(app, app.packageName in state.selectedPackages) {
+                                            viewModel.togglePackageSelection(app.packageName)
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                    Box(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(metrics.dp(10f)),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            AppFilterApplyButton(
-                                text = if (onDone != null) {
-                                    tr(language, "Готово", "Done")
-                                } else if (applyNoticeVisible) {
-                                    tr(language, "Применено", "Applied")
-                                } else {
-                                    tr(language, "Применить", "Apply")
-                                },
-                                backdrop = backdrop,
-                                liveGlassEnabled = liveGlassEnabled,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .semantics { liveRegion = LiveRegionMode.Polite }
-                                    .height(metrics.dp(60f)),
-                                onClick = {
-                                    viewModel.applyAppRoutingSettings()
-                                    if (onDone != null) onDone() else applyNoticeVersion += 1
-                                },
-                            )
-                            AppFilterResetButton(
-                                description = tr(language, "Сбросить выбор", "Clear selection"),
-                                backdrop = backdrop,
-                                liveGlassEnabled = liveGlassEnabled,
-                                modifier = Modifier.size(metrics.dp(60f)),
-                                onClick = viewModel::requestAppFilterReset,
-                            )
+                }
+                @Composable fun Actions() {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        SettingsDialogButton(tr(language, "Сбросить выбор", "Clear selection"), metrics.contentScale, false,
+                            modifier = Modifier.weight(1f), onClick = viewModel::requestAppFilterReset)
+                        val action = when {
+                            onDone != null -> tr(language, "Готово", "Done")
+                            applyNoticeVisible -> tr(language, "Применено", "Applied")
+                            else -> tr(language, "Применить", "Apply")
+                        }
+                        SettingsDialogButton(action, metrics.contentScale, false,
+                            modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }, primary = true) {
+                            viewModel.applyAppRoutingSettings()
+                            if (onDone != null) onDone() else applyNoticeVersion += 1
                         }
                     }
+                }
+                if (tv) {
+                    Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            Filters()
+                            Actions()
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) { AppList() }
+                    }
+                } else {
+                    Filters()
+                    AppList()
+                    Actions()
                 }
             }
 
@@ -230,9 +205,6 @@ fun AppFilterScreen(
                     dismissText = tr(language, "Отмена", "Cancel"),
                     confirmText = tr(language, "Сбросить", "Clear"),
                     confirmIsDanger = true,
-                    scale = metrics.contentScale,
-                    backdrop = backdrop,
-                    liveGlassEnabled = liveGlassEnabled,
                     onDismiss = viewModel::dismissDialog,
                     onConfirm = viewModel::confirmDialog,
                 )

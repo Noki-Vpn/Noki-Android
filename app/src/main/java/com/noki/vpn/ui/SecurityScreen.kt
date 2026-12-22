@@ -1,78 +1,51 @@
 package com.noki.vpn.ui
 
+import com.noki.vpn.data.AppLanguage
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material3.LocalTextStyle
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Text
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.text.style.TextDecoration
-import com.noki.vpn.BuildConfig
-import com.noki.vpn.R
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.styropyr0.prismal.sources.PrismalGlassLayer
-import com.styropyr0.prismal.sources.prismalGlassLayer
-import com.noki.vpn.AppUiState
+import androidx.compose.ui.unit.sp
 import com.noki.vpn.AccountSecurityActionState
 import com.noki.vpn.AppDialog
+import com.noki.vpn.AppUiState
+import com.noki.vpn.BuildConfig
 import com.noki.vpn.MainViewModel
+import com.noki.vpn.R
 import com.noki.vpn.TelegramAuthPurpose
 import com.noki.vpn.TelegramLoginStateReducer
+import com.styropyr0.prismal.sources.PrismalGlassLayer
+import com.styropyr0.prismal.sources.prismalGlassLayer
 
-private val SecurityBgBase = Color(0xFF07111A)
+private val SecurityBgBase = NokiBgBase
 internal const val NokiTermsUrl = "https://noki.ykino.tech/legal/terms"
 internal const val NokiPrivacyUrl = "https://noki.ykino.tech/legal/privacy"
-internal val SecurityBgLighter = Color(0xFF0D1B2A)
-internal val SecurityBgSoft = Color(0xFF132635)
-internal val SecurityStroke = Color(0xFF29404E)
-internal val SecurityTextPrimary = Color(0xFFF4FBFF)
-internal val SecurityTextSecondary = Color(0xFF9FB6C5)
-internal val SecurityTextMuted = Color(0xFF6E8797)
-internal val SecurityAccent = Color(0xFF7AE7C7)
+internal val SecurityBgLighter = NokiBgLighter
+internal val SecurityBgSoft = NokiBgSoft
+internal val SecurityStroke = NokiStroke
+internal val SecurityTextPrimary = NokiTextPrimary
+internal val SecurityTextSecondary = NokiTextSecondary
+internal val SecurityTextMuted = NokiTextMuted
+internal val SecurityAccent = NokiAccentPrimary
 private val SecurityNoFontPaddingTextStyle = TextStyle(
     platformStyle = PlatformTextStyle(includeFontPadding = false),
 )
@@ -109,7 +82,6 @@ fun SecurityScreen(
             val rowBackdrop = menuRowsBackdrop ?: backdrop
             val metrics = nokiAdaptiveMetrics(maxWidth)
             val language = state.personalizationSettings.language
-            val headerToFirstBlockGap = metrics.dp(3f) + metrics.dp(14.4f) + metrics.dp(20f)
             val loggingEnabled = state.advancedSettings.connectionLogsEnabled ||
                 state.advancedSettings.errorLogsEnabled
             val isInvitedDevice = state.currentDeviceAccessRole.equals("invited", ignoreCase = true)
@@ -133,157 +105,81 @@ fun SecurityScreen(
                     .fillMaxSize()
                     .statusBarsPadding()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = metrics.contentStart)
-                    .padding(top = metrics.dp(58f), bottom = metrics.dp(150f)),
+                    .padding(horizontal = if (isTelevision) 0.dp else metrics.contentStart)
+                    .navigationBarsPadding().padding(top = 8.dp, bottom = metrics.bottomNavigationSpace + 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                SecurityText(
-                    text = tr(language, "Безопасность", "Security"),
-                    fontSize = 24f,
-                    lineHeight = 28.8f,
-                    letterSpacing = 0f,
-                    fontWeight = FontWeight.Normal,
-                    modifier = Modifier
-                        .widthIn(max = metrics.dp(370f))
-                        .fillMaxWidth()
-                        .padding(start = metrics.dp(18f), end = metrics.dp(18f)),
-                )
-
-                Spacer(modifier = Modifier.height(headerToFirstBlockGap))
-
-                Column(
-                    modifier = Modifier
-                        .widthIn(max = metrics.dp(370f))
-                        .fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(metrics.dp(15f)),
-                ) {
-                    SecurityGlassActionButton(
-                        text = SecurityPresentationPolicy.emailLabel(state.userProfile, language),
-                        icon = SecurityActionIcon.Email,
-                        animateBeforeClick = true,
-                        enabled = true,
-                        surfaceStyle = SecurityActionSurfaceStyle.Panel,
-                        backdrop = rowBackdrop,
-                        liveGlassEnabled = liveGlassEnabled,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(metrics.dp(60f)),
-                        onClick = viewModel::openAccountEmailChange,
-                    )
-
-                    SecurityGlassActionButton(
-                        text = SecurityPresentationPolicy.passwordLabel(state.userProfile, language),
-                        icon = SecurityActionIcon.Password,
-                        animateBeforeClick = true,
-                        enabled = true,
-                        surfaceStyle = SecurityActionSurfaceStyle.Panel,
-                        backdrop = rowBackdrop,
-                        liveGlassEnabled = liveGlassEnabled,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(metrics.dp(60f)),
-                        onClick = viewModel::openAccountPasswordChange,
-                    )
-
-                    SecurityGlassActionButton(
-                        text = tr(language, "Сменить имя пользователя", "Change username"),
-                        icon = SecurityActionIcon.Profile,
-                        animateBeforeClick = true,
-                        enabled = true,
-                        surfaceStyle = SecurityActionSurfaceStyle.Panel,
-                        backdrop = rowBackdrop,
-                        liveGlassEnabled = liveGlassEnabled,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(metrics.dp(60f)),
-                        onClick = viewModel::openAccountUsernameDialog,
-                    )
-
-                    if (state.userProfile.telegramLinked) {
-                        SecurityTelegramLinkedRow(
-                            text = SecurityPresentationPolicy.telegramLabel(state.userProfile, language),
-                            deleteDescription = tr(language, "Отвязать Telegram", "Unlink Telegram"),
-                            backdrop = rowBackdrop,
-                            liveGlassEnabled = liveGlassEnabled,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(metrics.dp(60f)),
-                            onDeleteClick = viewModel::requestTelegramUnlink,
-                        )
-                    } else {
-                        SecurityGlassActionButton(
-                            text = SecurityPresentationPolicy.telegramLabel(state.userProfile, language),
-                            icon = SecurityActionIcon.Telegram,
-                            animateBeforeClick = true,
-                            enabled = !TelegramLoginStateReducer.isActive(state.telegramLoginState),
-                            surfaceStyle = SecurityActionSurfaceStyle.Panel,
-                            backdrop = rowBackdrop,
-                            liveGlassEnabled = liveGlassEnabled,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(metrics.dp(60f)),
-                            onClick = {
-                                if (isInvitedDevice) {
-                                    viewModel.showCurrentDeviceAccessDenied()
-                                } else {
-                                    onTelegramLinkClick()
+                NokiHeader(tr(language, "Безопасность", "Security"), viewModel::goBack)
+                Column(Modifier.fillMaxWidth().padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    NokiSections(10.dp, first = {
+                        Text(tr(language, "Учётная запись", "Account"), color = SecurityTextSecondary, fontSize = 14.sp)
+                        val account = state.settingsPreparedState
+                        NokiPanel(backdrop = rowBackdrop.takeIf { liveGlassEnabled }) {
+                            NokiRow(SecurityPresentationPolicy.emailLabel(state.userProfile, language),
+                                viewModel::openAccountEmailChange, subtitle = account.email.takeIf { state.userProfile.hasRealEmail },
+                                leading = { SecurityRowIcon { Icon(painterResource(R.drawable.security_email_icon), null,
+                                    Modifier.size(20.dp), tint = SecurityTextPrimary) } })
+                            NokiRule()
+                            NokiRow(SecurityPresentationPolicy.passwordLabel(state.userProfile, language),
+                                viewModel::openAccountPasswordChange,
+                                leading = { SecurityRowIcon { SecurityPasswordIcon(Modifier.size(20.dp)) } })
+                            NokiRule()
+                            NokiRow(tr(language, "Имя пользователя", "Username"), viewModel::openAccountUsernameDialog,
+                                value = account.username, leading = { SecurityRowIcon {
+                                    FigmaSvgAsset(R.raw.account_nav_profile, 27, 30, Modifier.size(18.dp, 20.dp))
+                                } })
+                            NokiRule()
+                            val linked = state.userProfile.telegramLinked
+                            NokiRow(SecurityPresentationPolicy.telegramLabel(state.userProfile, language), onClick = {
+                                when {
+                                    linked -> viewModel.requestTelegramUnlink()
+                                    isInvitedDevice -> viewModel.showCurrentDeviceAccessDenied()
+                                    else -> onTelegramLinkClick()
                                 }
+                            }, enabled = linked || !TelegramLoginStateReducer.isActive(state.telegramLoginState),
+                                leading = { SecurityRowIcon { Icon(painterResource(R.drawable.support_telegram), null,
+                                    Modifier.size(22.dp), tint = Color.Unspecified) } },
+                                trailing = {
+                                    if (linked) Text(tr(language, "Отвязать", "Unlink"), color = SecurityAccent, fontSize = 14.sp)
+                                    else NokiChevron()
+                                })
+                        }
+                    }, second = {
+                        Text(tr(language, "Диагностика", "Diagnostics"), color = SecurityTextSecondary, fontSize = 14.sp)
+                        SecurityLoggingRow(
+                            loggingEnabled = loggingEnabled,
+                            anonymousLogsEnabled = state.advancedSettings.anonymousLogsEnabled,
+                            isUploadingLogs = state.isUploadingLogs,
+                            logUploadMessage = state.logUploadMessage,
+                            backdrop = rowBackdrop,
+                            liveGlassEnabled = liveGlassEnabled,
+                            language = language,
+                            onLoggingEnabledChange = { enabled ->
+                                viewModel.setLoggingEnabled(enabled)
                             },
+                            onAnonymousLogsChange = viewModel::toggleAnonymousLogs,
+                            onUploadLocalLogs = viewModel::uploadLocalLogs,
                         )
-                    }
 
-                    SecurityLoggingRow(
-                        loggingEnabled = loggingEnabled,
-                        anonymousLogsEnabled = state.advancedSettings.anonymousLogsEnabled,
-                        isUploadingLogs = state.isUploadingLogs,
-                        logUploadMessage = state.logUploadMessage,
-                        backdrop = rowBackdrop,
-                        liveGlassEnabled = liveGlassEnabled,
-                        language = language,
-                        onLoggingEnabledChange = { enabled ->
-                            viewModel.setLoggingEnabled(enabled)
-                        },
-                        onAnonymousLogsChange = viewModel::toggleAnonymousLogs,
-                        onUploadLocalLogs = viewModel::uploadLocalLogs,
-                    )
-
-                    SecurityGlassActionButton(
-                        text = tr(language, "Условия использования", "Terms of use"),
-                        icon = SecurityActionIcon.Terms,
-                        enabled = true,
-                        surfaceStyle = SecurityActionSurfaceStyle.Panel,
-                        backdrop = rowBackdrop,
-                        liveGlassEnabled = liveGlassEnabled,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(metrics.dp(60f)),
-                        onClick = { showAbout = true },
-                    )
-
-                    SecurityAndroidVersionBlock(
-                        updateState = state.androidUpdate,
-                        language = language,
-                        backdrop = rowBackdrop,
-                        liveGlassEnabled = liveGlassEnabled,
-                        modifier = Modifier
-                            .fillMaxWidth(),
-                        onClick = viewModel::installAndroidUpdate,
-                    )
+                        NokiPanel(backdrop = rowBackdrop.takeIf { liveGlassEnabled }) {
+                            NokiRow(tr(language, "Условия использования", "Terms of use"), { showAbout = true },
+                                leading = { SecurityTermsIcon(Modifier.size(20.dp)) })
+                        }
+                        SecurityAndroidVersionBlock(
+                            updateState = state.androidUpdate,
+                            language = language,
+                            backdrop = rowBackdrop,
+                            liveGlassEnabled = liveGlassEnabled,
+                            modifier = Modifier
+                                .fillMaxWidth(),
+                            onClick = viewModel::installAndroidUpdate,
+                        )
+                    })
                 }
-            }
-            if (state.dialog == com.noki.vpn.AppDialog.AccessDenied) {
-                SettingsAccessDeniedDialog(
-                    language = language,
-                    scale = metrics.contentScale,
-                    backdrop = backdrop,
-                    liveGlassEnabled = liveGlassEnabled,
-                    onDismiss = viewModel::dismissDialog,
-                )
             }
             if (showAbout) {
                 SecurityAboutSheet(
                     language = language,
-                    metrics = metrics,
                     onDismiss = { showAbout = false },
                 )
             }
@@ -297,9 +193,6 @@ fun SecurityScreen(
                     dismissText = tr(language, "Отмена", "Cancel"),
                     confirmText = tr(language, "Повторить", "Retry"),
                     confirmIsDanger = false,
-                    scale = metrics.contentScale,
-                    backdrop = backdrop,
-                    liveGlassEnabled = liveGlassEnabled,
                     onDismiss = viewModel::cancelTelegramLoginFlow,
                     onConfirm = onTelegramLinkClick,
                 )
@@ -323,9 +216,6 @@ fun SecurityScreen(
                         tr(language, "Отвязать", "Unlink")
                     },
                     confirmIsDanger = true,
-                    scale = metrics.contentScale,
-                    backdrop = backdrop,
-                    liveGlassEnabled = liveGlassEnabled,
                     onDismiss = if (dialog.isUnlinking) ({}) else viewModel::dismissDialog,
                     onConfirm = if (dialog.isUnlinking) ({}) else viewModel::confirmDialog,
                 )
@@ -337,9 +227,6 @@ fun SecurityScreen(
                     placeholder = tr(language, "Имя пользователя", "Username"),
                     dismissText = tr(language, "Отменить", "Cancel"),
                     confirmText = tr(language, "Сохранить", "Save"),
-                    scale = metrics.contentScale,
-                    backdrop = backdrop,
-                    liveGlassEnabled = liveGlassEnabled,
                     error = action.error,
                     isLoading = action.isLoading,
                     onDismiss = viewModel::dismissAccountUsernameDialog,
@@ -350,73 +237,28 @@ fun SecurityScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SecurityAboutSheet(
-    language: com.noki.vpn.data.AppLanguage,
-    metrics: NokiAdaptiveMetrics,
-    onDismiss: () -> Unit,
-) {
+internal fun SecurityAboutSheet(language: AppLanguage, onDismiss: () -> Unit) {
     val uriHandler = LocalUriHandler.current
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = SecurityBgLighter,
-        contentColor = SecurityTextPrimary,
-        shape = RoundedCornerShape(topStart = metrics.dp(32f), topEnd = metrics.dp(32f)),
-        dragHandle = null,
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().heightIn(min = metrics.dp(340f))
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = metrics.dp(24f))
-                .padding(top = metrics.dp(14f), bottom = metrics.dp(24f)),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Box(Modifier
-                .width(metrics.dp(NokiUiKitPolicy.homeServerDropdownHandleWidthDp))
-                .height(metrics.dp(NokiUiKitPolicy.homeServerDropdownHandleHeightDp))
-                .background(Color.White.copy(alpha = HOME_SERVER_DROPDOWN_HANDLE_VISIBLE_ALPHA), RoundedCornerShape(50)))
-            Spacer(Modifier.height(metrics.dp(28f)))
-            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(metrics.dp(4f))) {
-                FigmaSvgAsset(
-                    resId = R.raw.noki_logo,
-                    viewportWidth = 197,
-                    viewportHeight = 76,
-                    modifier = Modifier.width(metrics.dp(197f)).height(metrics.dp(76f)),
-                )
-                Text(tr(language, "версия ${BuildConfig.VERSION_NAME}", "version ${BuildConfig.VERSION_NAME}"),
-                    fontFamily = ManropeFontFamily, fontSize = metrics.sp(10f))
-            }
-            Spacer(Modifier.height(metrics.dp(24f)))
-            Row(horizontalArrangement = Arrangement.spacedBy(metrics.dp(20f)), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { uriHandler.openUri("https://noki.ykino.tech") }) {
-                    Canvas(Modifier.size(metrics.dp(28f)).semantics {
-                        contentDescription = tr(language, "Сайт Noki", "Noki website")
-                    }) {
-                        val stroke = Stroke(1.6.dp.toPx())
-                        drawCircle(SecurityTextPrimary, style = stroke)
-                        drawOval(SecurityTextPrimary, topLeft = Offset(size.width * 0.25f, 0f),
-                            size = Size(size.width * 0.5f, size.height), style = stroke)
-                        drawLine(SecurityTextPrimary, Offset(0f, center.y), Offset(size.width, center.y), stroke.width)
-                    }
-                }
-                IconButton(onClick = { uriHandler.openUri("https://t.me/nokivpn") }) {
-                    Icon(painterResource(R.drawable.login_telegram_icon), contentDescription = "Telegram",
-                        modifier = Modifier.size(metrics.dp(28f)), tint = SecurityTextPrimary)
-                }
-            }
-            Spacer(Modifier.height(metrics.dp(20f)))
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                listOf(
-                    tr(language, "Условия использования", "Terms of use") to NokiTermsUrl,
-                    tr(language, "Политика конфиденциальности", "Privacy policy") to NokiPrivacyUrl,
-                ).forEach { (label, url) ->
-                    Text(label, fontFamily = ManropeFontFamily, fontSize = metrics.sp(14f),
-                        textDecoration = TextDecoration.Underline,
-                        modifier = Modifier.clickable { uriHandler.openUri(url) }.padding(vertical = metrics.dp(6f)))
-                }
-            }
+    NokiSheet(tr(language, "О приложении", "About"), language, onDismiss) {
+        Column(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 22.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            FigmaSvgAsset(R.raw.noki_logo, 197, 76, Modifier.size(104.dp, 40.dp))
+            Text(tr(language, "Версия ${BuildConfig.VERSION_NAME}", "Version ${BuildConfig.VERSION_NAME}"),
+                color = NokiTextSecondary, fontSize = 14.sp)
+        }
+        NokiPanel {
+            val row = Modifier.heightIn(min = 60.dp)
+            NokiRow(tr(language, "Сайт Noki", "Noki website"), { uriHandler.openUri("https://noki.ykino.tech") }, modifier = row)
+            NokiRule()
+            NokiRow(tr(language, "Условия использования", "Terms of use"), { uriHandler.openUri(NokiTermsUrl) }, modifier = row)
+            NokiRule()
+            NokiRow(tr(language, "Политика конфиденциальности", "Privacy policy"), { uriHandler.openUri(NokiPrivacyUrl) }, modifier = row)
+            NokiRule()
+            NokiRow("Telegram", { uriHandler.openUri("https://t.me/nokivpn") }, modifier = Modifier.heightIn(min = 66.dp),
+                leading = { SecurityRowIcon {
+                    Icon(painterResource(R.drawable.support_telegram), null, Modifier.size(22.dp), tint = Color.Unspecified)
+                } })
         }
     }
 }

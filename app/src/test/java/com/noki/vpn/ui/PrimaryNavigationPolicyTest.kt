@@ -2,6 +2,7 @@ package com.noki.vpn.ui
 
 import com.noki.vpn.AppDialog
 import com.noki.vpn.AppDestination
+import com.noki.vpn.PasswordRecoveryPurpose
 import com.noki.vpn.confirmedServerCode
 import com.noki.vpn.data.ServerLocation
 import com.noki.vpn.data.RuForeignNode
@@ -17,6 +18,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PrimaryNavigationPolicyTest {
+    @Test
+    fun onlyMenusShareTheEarthIncludingSecurityForms() {
+        val auth = setOf(AppDestination.LOGIN, AppDestination.REGISTRATION, AppDestination.PASSWORD_RECOVERY,
+            AppDestination.SPLASH, AppDestination.ONBOARDING, AppDestination.INVITE_DEVICE, AppDestination.INVITE_QR_SCANNER)
+        for (page in AppDestination.entries) {
+            assertFalse(PrimaryNavigationPolicy.showsHomeBackground(false, page, PasswordRecoveryPurpose.LOGIN))
+            assertEquals(page.name, page !in auth,
+                PrimaryNavigationPolicy.showsHomeBackground(true, page, PasswordRecoveryPurpose.LOGIN))
+        }
+        assertTrue(PrimaryNavigationPolicy.showsHomeBackground(true,
+            AppDestination.PASSWORD_RECOVERY, PasswordRecoveryPurpose.ACCOUNT_SECURITY))
+    }
+
     @Test
     fun missingRuDiscoveryKeepsBootstrapSelectionButNeverConfirmsOfflineNodes() {
         val node = com.noki.vpn.data.VpnServer("lv-2", "Latvia 2", "LV", "lv2", "probe.example", 443, true)

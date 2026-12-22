@@ -38,7 +38,6 @@ internal class AndroidTunInterfaceFactory(
             .addAddress(address, 32)
             .addDnsServer(VpnTunnelPolicy.DNS_SERVER)
             .addRoute("0.0.0.0", 0)
-        // IPv4-only TUN: Android blocks the unconfigured IPv6 family without underlay bypass.
         return establishWithRules(builder, settings, underlay, address)
     }
 
@@ -53,8 +52,6 @@ internal class AndroidTunInterfaceFactory(
             .setMtu(config.mtu)
             .addAddress(address, 32)
             .addRoute("0.0.0.0", 0)
-        // RU WireGuard carries IPv4 only. Leave IPv6 blocked by Android;
-        // advertising it makes browsers reach a dead path after TCP accept.
         // A public DNS address here can trigger a browser's same-provider DoH upgrade.
         builder.addDnsServer(VpnTunnelPolicy.DNS_SERVER)
         return establishWithRules(builder, settings, underlay, address)
@@ -66,6 +63,8 @@ internal class AndroidTunInterfaceFactory(
         underlay: UnderlyingNetworkSnapshot?,
         address: String,
     ): TunHandle? {
+        // Capture both families, including while a replacement exit is being admitted.
+        builder.addAddress(VpnTunnelPolicy.TUN_IPV6, 128).addRoute("::", 0)
         builder.applyDefaultUnderlyingNetworkMetadata(underlay)
 
         val routingRules = AppVpnRoutingPolicy.rules(

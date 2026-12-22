@@ -28,7 +28,7 @@ import org.robolectric.util.ReflectionHelpers
 class VpnTunnelPolicyTest {
     @Test
     @Config(sdk = [35])
-    fun bothTunBuildersKeepIpv6BlockedWithoutBypassWhileAdvertisingIpv4() {
+    fun bothTunBuildersCaptureBothFamiliesWithoutBypassEvenWithIpv4OnlyRelay() {
         val service = Robolectric.buildService(VpnService::class.java).create().get()
         val settings = DefaultStoredSettingsFactory.create().copy(
             filterMode = AppFilterMode.ALL_APPS, selectedPackages = emptySet())
@@ -44,11 +44,17 @@ class VpnTunnelPolicyTest {
             val addresses = TunnelAllocationShadow.advertisedAddresses
             val routes = TunnelAllocationShadow.advertisedRoutes
             val dns = ReflectionHelpers.getField<List<String>>(config, "dnsServers")
-            assertTrue(addresses.all { it.address is java.net.Inet4Address })
-            assertEquals(listOf(if (ru) "10.240.1.2/32" else "10.10.0.2/32"), addresses.map { it.toString() })
-            assertEquals(listOf("0.0.0.0/0"), routes.map { it.destination.toString() })
+            assertEquals(2, addresses.size)
+            assertEquals(if (ru) "10.240.1.2/32" else "10.10.0.2/32",
+                addresses.single { it.address is java.net.Inet4Address }.toString())
+            val v6 = addresses.single { it.address is java.net.Inet6Address }
+            assertEquals(InetAddress.getByName(VpnTunnelPolicy.TUN_IPV6), v6.address)
+            assertEquals(128, v6.prefixLength)
+            assertEquals(2, routes.size)
+            assertEquals(setOf(android.net.IpPrefix(InetAddress.getByName("0.0.0.0"), 0),
+                android.net.IpPrefix(InetAddress.getByName("::"), 0)),
+                routes.map { it.destination }.toSet())
             assertEquals(listOf("198.18.0.1"), dns)
-            assertFalse(ReflectionHelpers.getField<Boolean>(config, "allowIPv6"))
             assertFalse(ReflectionHelpers.getField<Boolean>(config, "allowBypass"))
             assertEquals(if (ru) 1280 else 1500, ReflectionHelpers.getField<Int>(config, "mtu"))
         }

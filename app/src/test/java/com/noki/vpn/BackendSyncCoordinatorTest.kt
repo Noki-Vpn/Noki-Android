@@ -143,6 +143,24 @@ class BackendSyncCoordinatorTest {
     }
 
     @Test
+    fun syncedPermissionsBelongToTheValidatedDeviceEvenWhenAnotherKeyMatches() = runBlocking {
+        for (key in listOf("", "key-1")) {
+            val devices = listOf(
+                device("device-2", key),
+                device("device-1", "key-new").copy(accessRole = "invited"),
+            )
+            val coordinator = BackendSyncCoordinator(
+                bootstrapLoader = BackendBootstrapLoader { _, _, _ -> payload(devices) },
+                androidUpdateLoader = AndroidUpdateStateLoader { _, state, _ -> state },
+                profileAvatarLoader = ProfileAvatarLoader { _, _, cached -> cached },
+                ruCatalogLoader = { _, _, _ -> error("RU relay disabled") },
+            )
+            val result = coordinator.syncState(request().copy(currentDeviceKey = key))
+            assertEquals("invited", result.patch.currentDeviceAccessRole)
+        }
+    }
+
+    @Test
     fun offlineBootstrapRemainsANetworkErrorNotDeviceRevocation() = runBlocking {
         val offline = java.io.IOException("offline")
         val coordinator = coordinator(BackendBootstrapLoader { _, _, _ -> throw offline })
