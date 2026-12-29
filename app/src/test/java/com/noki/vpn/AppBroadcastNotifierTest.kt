@@ -36,6 +36,7 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)
 class AppBroadcastNotifierTest {
+    private val accountOwner = requireNotNull(com.noki.vpn.data.AppNotificationHistoryStore.ownerKey("user-1", "device-1"))
     private val application: Application = RuntimeEnvironment.getApplication()
     private val manager = application.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
@@ -82,6 +83,130 @@ class AppBroadcastNotifierTest {
             AppBroadcastNotifier.setSupportChatVisibility(second, "user-1", false)
             AppBroadcastNotifier.setSupportChatVisibility(first, "user-1", false)
         }
+    }
+
+    @Test
+    fun corruptedSettingsDoNotCrashFcmOrMutateEncryptedState() {
+        val preferences = application.getSharedPreferences(com.noki.vpn.data.SETTINGS_PREFERENCES_NAME, Context.MODE_PRIVATE)
+        val key = com.noki.vpn.data.SETTINGS_ENCRYPTED_KEY
+        preferences.edit().putString(key, "unreadable-settings").commit()
+        val controller = Robolectric.buildService(NokiFirebaseMessagingService::class.java).create()
+        try {
+            val data = mapOf("notification_id" to "notice", "title" to "Private", "message" to "Message")
+            controller.get().onMessageReceived(RemoteMessage.Builder("test").setData(data).build())
+            assertTrue(manager.activeNotifications.isEmpty())
+            assertEquals("unreadable-settings", preferences.getString(key, null))
+        } finally {
+            controller.destroy()
+        }
+    }
+
+    @Test
+    fun corruptRevocationJournalSurvivesFailedLogoutAndAllowsUnrelatedRotation() {
+        val repository = com.noki.vpn.data.SettingsRepository(application)
+        val settings = repository.updateSettings { previous -> previous.copy(
+            isAuthenticated = true, backendAccessToken = "access-one", backendRefreshToken = "refresh-one",
+            backendDeviceId = "device-1", userProfile = previous.userProfile.copy(backendUserId = "user-1"),
+        ) }
+        val preferences = application.getSharedPreferences(com.noki.vpn.data.SETTINGS_PREFERENCES_NAME, Context.MODE_PRIVATE)
+        val key = "pending_logout_revocations_encrypted_v1"
+        preferences.edit().putString(key, "corrupt-journal").commit()
+        val failed = runCatching { repository.clearAuthAndStageRefreshToken() }.exceptionOrNull()
+        assertTrue(failed is com.noki.vpn.data.SettingsUnavailableException)
+        assertEquals("access-one", repository.load().backendAccessToken)
+        val tokens = com.noki.vpn.data.BackendAuthTokens(accessToken = "access-two", refreshToken = "refresh-two")
+        repository.commitRefreshedAuth(settings, tokens, "refresh-two")
+        assertEquals("access-two", repository.load().backendAccessToken)
+        assertEquals("corrupt-journal", preferences.getString(key, null))
+        assertTrue(runCatching { repository.loadPendingLogoutRevocations() }.isFailure)
+    }
+
+    @Test
+    fun lateDeliveryAfterDeletionCannotRepublishEvenIfTheFirstAlertWasBlocked() {
+        supportViewModel()
+        val repository = com.noki.vpn.data.SettingsRepository(application)
+        val message = BackendAppNotification("notice", "News", "First", "2026-09-05T00:00:00Z")
+        assertTrue(repository.acceptAppNotification(message) {})
+        repository.deleteAppNotification(message.id)
+        val restarted = com.noki.vpn.data.SettingsRepository(application)
+        val accepted = restarted.acceptAppNotification(message.copy(message = "Edited")) {
+            error("Deleted notification was delivered again")
+        }
+        assertFalse(accepted)
+        val state = restarted.loadAppNotificationHistoryState()
+        assertTrue(state.notifications.isEmpty())
+        assertFalse(state.hasUnread)
+    }
+
+    @Test
+    fun scopedDeliveriesAreIndependentAndLogoutNeverCancelsTheVpn() {
+        val repository = com.noki.vpn.data.SettingsRepository(application)
+        val message = BackendAppNotification("global-id", "News", "Shared", "2026-09-05T00:00:00Z")
+        AppBroadcastNotifier.showIfUnseen(application, repository, message, "user-1", "device-1")
+        val first = manager.activeNotifications.single()
+        manager.notify("vpn", 100, first.notification)
+        AppBroadcastNotifier.showIfUnseen(application, repository, message, "user-2", "device-1")
+        AppBroadcastNotifier.showIfUnseen(application, repository, message, "user-1", "device-2")
+        assertEquals(4, manager.activeNotifications.size)
+        AppBroadcastNotifier.cancelForSession(application, "user-1", "device-1")
+        val visible = manager.activeNotifications
+        assertEquals(3, visible.size)
+        assertTrue(visible.any { it.tag == "vpn" })
+        assertFalse(visible.any { it.tag == first.tag })
+    }
+
+    @Test
+    fun `blocked channel is never marked delivered and dismissed success is deduplicated`() {
+        val repository = com.noki.vpn.data.SettingsRepository(application)
+        val notification = BackendAppNotification("blocked-id", "Noki", "Message", "2026-09-05T00:00:00Z")
+        manager.createNotificationChannel(android.app.NotificationChannel(
+            "noki_app_broadcasts_high_v1", "Noki messages", NotificationManager.IMPORTANCE_NONE,
+        ))
+        AppBroadcastNotifier.showIfUnseen(application, repository, notification, "user-1", "device-1")
+        assertFalse(notification.id in repository.loadSeenAppNotificationIds(accountOwner))
+        assertTrue(manager.activeNotifications.isEmpty())
+        val next = notification.copy(id = "delivered-id")
+        // A stored successful delivery must not be re-posted by the other transport.
+        repository.markAppNotificationsSeen(accountOwner, listOf(next.id))
+        AppBroadcastNotifier.showIfUnseen(application, repository, next, "user-1", "device-1")
+        assertTrue(manager.activeNotifications.isEmpty())
+    }
+
+    @Test
+    fun `unowned markers are ignored and scoped markers preserve arrival order`() {
+        val preferences = application.getSharedPreferences("fifo-notification-test", Context.MODE_PRIVATE)
+        val legacy = (1..200).map { "z%03d".format(it) }
+        preferences.edit().putStringSet("seen_app_notification_ids", legacy.toSet()).commit()
+        val store = com.noki.vpn.data.SettingsMarkersStore(preferences, appVersionCode = { 1L })
+        assertTrue(store.loadSeenAppNotificationIds(accountOwner).isEmpty())
+        store.markAppNotificationsSeen(accountOwner, legacy)
+        store.markAppNotificationsSeen(accountOwner, listOf("a-new", "a-new"))
+        val reopened = com.noki.vpn.data.SettingsMarkersStore(preferences, appVersionCode = { 1L })
+        assertEquals(200, reopened.loadSeenAppNotificationIds(accountOwner).size)
+        assertTrue("a-new" in reopened.loadSeenAppNotificationIds(accountOwner))
+        assertFalse("z001" in reopened.loadSeenAppNotificationIds(accountOwner))
+        reopened.markAppNotificationsSeen(accountOwner, listOf("z002", "line\nbreak"))
+        assertEquals(200, reopened.loadSeenAppNotificationIds(accountOwner).size)
+        assertFalse("z002" in reopened.loadSeenAppNotificationIds(accountOwner)) // Duplicate does not refresh FIFO age.
+        assertTrue("a-new" in reopened.loadSeenAppNotificationIds(accountOwner))
+        assertTrue("line\nbreak" in reopened.loadSeenAppNotificationIds(accountOwner))
+    }
+
+    @Test
+    fun `successful marker prevents repeat alert after notification is dismissed`() {
+        val repository = com.noki.vpn.data.SettingsRepository(application)
+        val notification = BackendAppNotification("successful-id", "Noki", "Message", "2026-09-05T00:00:00Z")
+        shadowOf(manager).setNotificationsEnabled(false)
+        AppBroadcastNotifier.showIfUnseen(application, repository, notification, "user-1", "device-1")
+        assertFalse(notification.id in repository.loadSeenAppNotificationIds(accountOwner))
+        assertTrue(manager.activeNotifications.isEmpty())
+        shadowOf(manager).setNotificationsEnabled(true)
+        AppBroadcastNotifier.showIfUnseen(application, repository, notification, "user-1", "device-1")
+        assertTrue(notification.id in repository.loadSeenAppNotificationIds(accountOwner))
+        assertEquals(1, manager.activeNotifications.size)
+        manager.cancelAll()
+        AppBroadcastNotifier.showIfUnseen(application, repository, notification, "user-1", "device-1")
+        assertTrue(manager.activeNotifications.isEmpty())
     }
 
     @Test

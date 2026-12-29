@@ -29,14 +29,13 @@ internal fun SettingsText(
     fontWeight: FontWeight = FontWeight.Normal,
     maxLines: Int = 1,
 ) {
-    val density = LocalDensity.current
     Text(
         text = text,
         color = color,
         fontFamily = ManropeFontFamily,
         fontWeight = fontWeight,
-        fontSize = settingsSp(fontSize, scale, density.fontScale),
-        lineHeight = settingsSp(lineHeight, scale, density.fontScale),
+        fontSize = settingsSp(fontSize, scale),
+        lineHeight = settingsSp(lineHeight, scale),
         letterSpacing = letterSpacing.sp,
         textAlign = textAlign,
         maxLines = maxLines,
@@ -49,7 +48,7 @@ internal fun SettingsText(
 
 internal fun settingsDp(value: Float, scale: Float): Dp = (value * scale).dp
 
-internal fun settingsSp(value: Float, scale: Float, fontScale: Float) = (value * scale / fontScale).sp
+internal fun settingsSp(value: Float, scale: Float) = (value * scale).sp
 
 internal fun settingsCleanPlanTitle(value: String): String {
     return value

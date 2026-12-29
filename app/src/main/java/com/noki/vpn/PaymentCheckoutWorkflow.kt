@@ -1,5 +1,6 @@
 package com.noki.vpn
 
+import com.noki.vpn.data.BackendException
 import com.noki.vpn.data.BackendPayment
 import com.noki.vpn.data.BackendPaymentConfig
 import com.noki.vpn.data.BackendPromo
@@ -10,6 +11,8 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.json.JSONException
+import java.io.IOException
 import java.net.URI
 
 data class PaymentCheckoutState(
@@ -188,7 +191,9 @@ internal class PaymentCheckoutWorkflow(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                if (owner == generation && isCurrent(attempt)) update(state.copy(isSubmitting = false, error = readable(error)))
+                if (owner == generation && isCurrent(attempt)) {
+                    update(state.copy(isSubmitting = false, error = readable(error, creatingPayment = true)))
+                }
             } finally {
                 if (owner == generation) submitJob = null
             }
@@ -279,9 +284,45 @@ internal class PaymentCheckoutWorkflow(
         update(PaymentCheckoutState())
     }
 
-    private fun readable(error: Exception): String = AppErrorMapper.readableNetworkError(
-        currentState().personalizationSettings.language, error,
-    )
+    private fun readable(error: Exception, creatingPayment: Boolean = false): String {
+        val language = currentState().personalizationSettings.language
+        if (error is BackendException) {
+            when (error.message) {
+                "Промокод недействителен или срок его действия истёк" ->
+                    return tr(language, "Промокод недействителен или истёк. Проверьте код.", "This promo code is invalid or expired. Check the code.")
+                "Промокод на скидку можно применить только перед оплатой" ->
+                    return tr(language, "Введите промокод при оплате тарифа.", "Enter the promo code at checkout.")
+                "Нельзя использовать собственный промокод" ->
+                    return tr(language, "Свой промокод использовать нельзя. Введите другой.", "You cannot use your own promo code. Enter a different one.")
+                "Реферальный промокод уже использован", "Промокод уже использован" ->
+                    return tr(language, "Вы уже использовали этот промокод.", "You have already used this promo code.")
+                "Промокод не действует на выбранный тариф" ->
+                    return tr(language, "Промокод не действует на выбранный тариф.", "This promo code does not apply to this plan.")
+                "Для этого промокода уже создан платёж. Продолжите его в истории оплат",
+                "Завершите предыдущую оплату с реферальным кодом" ->
+                    return tr(language, "Платёж с этим кодом уже создан. Продолжите его в истории оплат.", "A payment with this code already exists. Continue it in payment history.")
+                "Укажите корректную почту в профиле перед оплатой" ->
+                    return tr(language, "Перед оплатой укажите почту в профиле.", "Add an email to your profile before paying.")
+                "Plan not found", "Выберите платный тариф" ->
+                    return tr(language, "Тариф недоступен. Выберите другой.", "This plan is unavailable. Choose a different plan.")
+                "Payments are not available yet", "Platega is not configured yet" ->
+                    return tr(language, "Оплата временно недоступна. Попробуйте позже.", "Payments are temporarily unavailable. Try again later.")
+            }
+        }
+        // A missing response does not imply that the invoice was not created.
+        val unknownOutcome = when (error) {
+            is IOException, is JSONException -> true
+            is BackendException -> error.statusCode == 0 || error.statusCode == 408 || error.statusCode in 500..599
+            else -> error.message == "invalid_payment_response"
+        }
+        if (creatingPayment && unknownOutcome) {
+            return tr(language,
+                "Не удалось подтвердить создание платежа. Перед повторной оплатой проверьте историю оплат.",
+                "Could not confirm payment creation. Check your payment history before paying again.",
+            ) + " (PAY-01)"
+        }
+        return AppErrorMapper.readableNetworkError(language, error)
+    }
 }
 
 private val PAYMENT_FAILURE_STATUSES = setOf("failed", "canceled", "refunded")

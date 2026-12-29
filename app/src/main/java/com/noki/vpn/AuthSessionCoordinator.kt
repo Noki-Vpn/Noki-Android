@@ -77,10 +77,23 @@ internal class AuthSessionCoordinator(
 
     fun clear() {
         synchronized(stateLock) {
-            sessionEpoch += 1L
             val updated = store.clearAuthAndStageRefreshToken()
+            sessionEpoch += 1L
             session = updated.toAuthSessionSnapshot()
         }
+    }
+
+    /** Roll back only the just-committed login, never a later replacement. */
+    fun clearIfCurrent(attempt: AuthSessionAttempt): Boolean {
+        val cleared = synchronized(stateLock) {
+            if (sessionEpoch != attempt.epoch) return@synchronized false
+            val updated = store.clearAuthAndStageRefreshToken()
+            sessionEpoch += 1L
+            session = updated.toAuthSessionSnapshot()
+            true
+        }
+        if (cleared) runCatching(onRevocationPending)
+        return cleared
     }
 
     override suspend fun <T> run(block: suspend (String) -> T): T {
@@ -104,6 +117,12 @@ internal class AuthSessionCoordinator(
     }
 
     suspend fun retryAfterUnauthorized(attempt: AuthSessionAttempt): AuthSessionAttempt? =
+        refreshSession(attempt, expiringOnly = false)
+
+    suspend fun refreshExpiring(attempt: AuthSessionAttempt): AuthSessionAttempt? =
+        refreshSession(attempt, expiringOnly = true)
+
+    private suspend fun refreshSession(attempt: AuthSessionAttempt, expiringOnly: Boolean): AuthSessionAttempt? =
         refreshMutex.withLock {
             val current = snapshotForEpoch(attempt.epoch) ?: return@withLock null
             current.accessToken
@@ -124,7 +143,7 @@ internal class AuthSessionCoordinator(
             }
 
             val refreshed = try {
-                refresher.refreshStoredTokens()
+                if (expiringOnly) refresher.refreshExpiringStoredTokens() else refresher.refreshStoredTokens()
             } catch (error: CancellationException) {
                 throw error
             } catch (error: BackendException) {
@@ -174,8 +193,8 @@ internal class AuthSessionCoordinator(
         copy(refreshToken = refreshToken?.takeIf { it.isNotBlank() } ?: previous)
 
     private fun commitLocked(tokens: BackendAuthTokens): Boolean {
-        sessionEpoch += 1L
         val commit = store.replaceAuthAndStagePreviousRefreshToken(tokens)
+        sessionEpoch += 1L
         session = commit.settings.toAuthSessionSnapshot()
         return commit.previousRefreshTokenStaged
     }

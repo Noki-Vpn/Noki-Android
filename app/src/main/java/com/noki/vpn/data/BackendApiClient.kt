@@ -526,6 +526,7 @@ class BackendApiClient(
     internal suspend fun enrollRuEntry(
         token: String, deviceId: String, deviceKey: String, nonce: String, signature: String,
         publicKeyId: String, relayNodeId: String, renewing: RuEntryCredential? = null,
+        exitNodeId: String? = null,
     ): RuEntryCredential = RuWireGuardSessionJsonParser.parseEntryCredential(
         jsonApi.post("/vpn/ru-entry", JSONObject().put("device_id", deviceId).put("device_key", deviceKey)
             .put("device_nonce", nonce).put("device_signature", signature).put("public_key_id", canonicalRuUuid(publicKeyId))
@@ -534,6 +535,9 @@ class BackendApiClient(
                 if (renewing != null) {
                     val address = renewing.wireguard.address.removeSuffix("/32")
                     put("X-Noki-Renew-Lease", "$address:${checkNotNull(renewing.leaseGeneration)}")
+                } else if (exitNodeId != null && !exitNodeId.equals(relayNodeId, ignoreCase = true)) {
+                    // This hint only prewarms the exit. It must not change or block enrollment.
+                    runCatching { canonicalRuUuid(exitNodeId) }.getOrNull()?.let { put("X-Noki-Exit-Node", it) }
                 }
             }),
         expectedRelay = relayNodeId,
@@ -625,10 +629,19 @@ class BackendApiClient(
         }
     }
 
-    suspend fun registerRuWireGuardKey(token: String, deviceId: String, deviceKey: String?,
-                                     publicKey: String): BackendRuWireGuardKey = DeviceIdentity.withChallengeTransaction {
+    suspend fun registerRuWireGuardKey(
+        token: String, deviceId: String, deviceKey: String?, publicKey: String,
+        readCachedId: () -> String? = { null }, saveRegisteredId: (String) -> Unit = {},
+        stillCurrent: () -> Boolean = { true },
+    ): BackendRuWireGuardKey = DeviceIdentity.withChallengeTransaction {
+        // RU preparation, the actual start and YouTube share one device key and nonce.
+        // A caller waiting for the challenge lock may already have a registration.
+        check(stillCurrent()) { "selection_changed" }
+        readCachedId()?.let { return@withChallengeTransaction BackendRuWireGuardKey(it, publicKey) }
         val proof = createDeviceChallenge(token, deviceId)
+        check(stillCurrent()) { "selection_changed" }
         registerRuWireGuardKey(token, deviceId, deviceKey, proof.nonce, challengeSigner(proof.nonce), publicKey)
+            .also { if (stillCurrent()) saveRegisteredId(it.id) }
     }
 
     suspend fun registerRuWireGuardKey(
@@ -977,9 +990,6 @@ class BackendApiClient(
         events: List<EndpointHealthEvent>,
     ) = contentClient.uploadEndpointHealthEvents(token, events)
 
-    suspend fun appNotifications(token: String): List<BackendAppNotification> =
-        contentClient.appNotifications(token)
-
     internal suspend fun nextCampaign(token: String, deviceId: String, deviceKey: String) =
         contentClient.nextCampaign(token, deviceId, deviceKey)
 
@@ -995,12 +1005,6 @@ class BackendApiClient(
         fcmToken: String,
         deviceId: String?,
     ) = contentClient.registerFcmToken(token, fcmToken, deviceId)
-
-    suspend fun androidUpdateAvailable(
-        token: String,
-        versionCode: Long,
-        abis: List<String>,
-    ): Boolean = contentClient.androidUpdateAvailable(token, versionCode, abis)
 
     internal suspend fun geodataMetadata(): GeodataMetadata? = contentClient.geodataMetadata()
 

@@ -6,6 +6,7 @@ import java.util.Locale
 
 object DomainRulePolicy {
     const val RUSSIAN_RESOURCES_RULE = "geosite:category-ru"
+    const val YOUTUBE_RULE = "geosite:youtube"
 
     private val ipv4Pattern = Regex("^(?:\\d{1,3}\\.){3}\\d{1,3}$")
     private val hostnameLabelPattern = Regex("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
@@ -29,6 +30,12 @@ object DomainRulePolicy {
     fun normalizeList(values: List<String>): List<String> {
         return values.mapNotNull(::normalize).distinct()
     }
+
+    fun geositeSelectors(settings: AdvancedSettings): Set<String> =
+        (settings.alwaysOnDomains.asSequence() + settings.bypassDomains.asSequence())
+            .filter { it.trimStart().startsWith("geosite:", ignoreCase = true) }
+            .mapNotNullTo(linkedSetOf(), ::normalize)
+            .apply { if (settings.youtubeNoAdsEnabled) add(YOUTUBE_RULE) }
 
     fun normalizeSettings(settings: AdvancedSettings): AdvancedSettings {
         val always = normalizeList(settings.alwaysOnDomains)
@@ -59,7 +66,18 @@ object DomainRulePolicy {
 
     private fun extractHost(value: String): String {
         val candidate = if (value.contains("://")) value else "https://$value"
-        return runCatching { URI(candidate).host }.getOrNull().orEmpty()
+        return runCatching {
+            val uri = URI(candidate)
+            uri.host ?: uri.rawAuthority?.let { authority ->
+                // java.net.URI reports null host for an unescaped Unicode domain. Extract only a
+                // well-formed authority, then apply IDN.toASCII and the same DNS label validation.
+                if ('@' in authority || '[' in authority || ']' in authority) return@let null
+                if (':' !in authority) authority else {
+                    val port = authority.substringAfterLast(':').toIntOrNull()
+                    authority.substringBeforeLast(':').takeIf { port != null && port in 1..65535 && ':' !in it }
+                }
+            }
+        }.getOrNull().orEmpty()
     }
 
     private fun normalizeHost(rawHost: String): String? {

@@ -7,7 +7,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
-import android.content.res.Configuration
 import android.graphics.Color
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -61,21 +60,13 @@ class MainActivity : ComponentActivity() {
     private val vpnPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            startPendingVpn()
-        } else {
-            viewModel.updateConnectionState(
-                state = VpnConnectionState.FAILED,
-                reason = "permission_denied",
-                runtimeMode = viewModel.pendingVpnStartMode,
-            )
-        }
+        viewModel.completeVpnPermission(result.resultCode == Activity.RESULT_OK)
     }
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) {
-        continueVpnFlow()
+        if (viewModel.hasPendingVpnPermission) continueVpnFlow()
     }
 
     private val startupNotificationPermissionLauncher = registerForActivityResult(
@@ -128,18 +119,11 @@ class MainActivity : ComponentActivity() {
                 runtimeMode = runtimeMode,
                 latencyMs = intent.getIntExtra(AppVpnService.EXTRA_LATENCY_MS, 0).takeIf { it > 0 },
                 nokiNvCarrier = intent.getStringExtra(AppVpnService.EXTRA_NOKINV_CARRIER).orEmpty(),
+                tunPresent = intent.getBooleanExtra(AppVpnService.EXTRA_TUN_PRESENT, false),
+                blockingTunnel = intent.getBooleanExtra(AppVpnService.EXTRA_BLOCKING_TUNNEL, false),
+                publicationRevision = intent.getLongExtra(AppVpnService.EXTRA_PUBLICATION_REVISION, 0L),
             )
         }
-    }
-
-    override fun attachBaseContext(newBase: Context) {
-        val configuration = Configuration(newBase.resources.configuration).apply {
-            fontScale = 1f
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                fontWeightAdjustment = 0
-            }
-        }
-        super.attachBaseContext(newBase.createConfigurationContext(configuration))
     }
 
     @Suppress("DEPRECATION")
@@ -262,12 +246,17 @@ class MainActivity : ComponentActivity() {
             runtimeMode = runtime.runtimeMode,
             latencyMs = runtime.latencyMs,
             nokiNvCarrier = runtime.nokiNvCarrier,
+            tunPresent = runtime.tunPresent,
+            blockingTunnel = runtime.blockingTunnel,
+            isSnapshot = true,
+            publicationRevision = runtime.revision,
         )
     }
 
     override fun onResume() {
         super.onResume()
         viewModel.refreshAppNotificationHistoryState()
+        viewModel.refreshInstalledAppsIfVisible()
         val timeoutLease = telegramLoginGateway.resumeTimeoutLease() ?: return
         viewModel.expireTelegramLoginAfterDelay(timeoutLease)
     }
@@ -431,7 +420,8 @@ class MainActivity : ComponentActivity() {
         val activeNetworkUsesVpn = connectivityManager
             .getNetworkCapabilities(connectivityManager.activeNetwork)
             ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
-        if (NetworkCapabilityPolicy.hasCompetingVpn(activeNetworkUsesVpn, viewModel.uiState.connectionState)) {
+        val live = AppVpnService.liveRuntimeState()
+        if (NetworkCapabilityPolicy.hasCompetingVpn(activeNetworkUsesVpn, live.state, live.tunPresent)) {
             viewModel.showVpnConflict()
             return
         }
@@ -451,17 +441,10 @@ class MainActivity : ComponentActivity() {
     private fun continueVpnFlow() {
         val prepareIntent = viewModel.getVpnPermissionIntent(this)
         if (prepareIntent == null) {
-            startPendingVpn()
+            viewModel.completeVpnPermission(true)
             return
         }
         vpnPermissionLauncher.launch(prepareIntent)
-    }
-
-    private fun startPendingVpn() {
-        when (viewModel.pendingVpnStartMode) {
-            VpnRuntimeMode.ACCOUNT -> viewModel.startVpn()
-            VpnRuntimeMode.AUTH_TEMP -> viewModel.startTemporaryVpn()
-        }
     }
 
     private fun handleAppNotificationActionIntent(intent: Intent?) {
@@ -495,7 +478,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun maybeRequestStartupPermissions() {
-        if (startupNotificationPermissionPending) return
+        if (startupNotificationPermissionPending || viewModel.hasPendingVpnPermission) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             StartupPermissionPolicy.shouldRequestNotificationPermissionOnFirstLaunch(
                 sdkInt = Build.VERSION.SDK_INT,

@@ -1,13 +1,69 @@
 package com.noki.vpn
 
 import com.noki.vpn.data.AppLanguage
+import com.noki.vpn.data.AuthRefreshRejectedException
 import com.noki.vpn.data.BackendException
+import com.noki.vpn.data.SettingsUnavailableException
 import com.noki.vpn.data.UserProfile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RegistrationStateReducerTest {
+    @Test
+    fun unknownServerDetailsNeverReachSignInOrAccountMessages() {
+        val error = BackendException("""{"detail":"upstream_private_detail"}""", 418)
+        val screens = listOf(
+            AppErrorMapper::readableNetworkError, AppErrorMapper::readableAuthError,
+            AppErrorMapper::readableGoogleAuthError, AppErrorMapper::readableTelegramAuthError,
+            AppErrorMapper::readableRegistrationError, AppErrorMapper::readableAccountSecurityError,
+            AppErrorMapper::readablePasswordRecoveryError, AppErrorMapper::readableInviteError,
+        )
+        for (screen in screens) {
+            val ru = screen(AppLanguage.RU, error)
+            val en = screen(AppLanguage.EN, error)
+            assertTrue(ru != en && listOf(ru, en).all { "HTTP-418" in it && "upstream" !in it })
+        }
+        assertEquals("backend_418", AppErrorMapper.readableErrorType(error))
+        assertEquals("""{"detail":"upstream_private_detail"}""", error.message)
+    }
+
+    @Test
+    fun unknownLocalAndInvalidHttpErrorsShowSafeCodes() {
+        for (language in AppLanguage.entries) {
+            val local = AppErrorMapper.readableNetworkError(language, IllegalArgumentException("private_detail"))
+            assertTrue("APP-01" in local && "private_detail" !in local)
+            val invalid = AppErrorMapper.readableNetworkError(language, BackendException("private_detail", 0))
+            assertTrue("APP-02" in invalid && "private_detail" !in invalid && "HTTP-0" !in invalid)
+        }
+    }
+
+    @Test
+    fun temporarySessionAndDeviceErrorsKeepTheCorrectAction() {
+        val rejected = AuthRefreshRejectedException(BackendException("private_detail", 401))
+        assertTrue("Sign in again" in AppErrorMapper.readableNetworkError(AppLanguage.EN, rejected))
+        assertTrue("войдите" in AppErrorMapper.readableNetworkError(AppLanguage.RU, rejected).lowercase())
+        val unavailable = SettingsUnavailableException(SettingsUnavailableException.Reason.UNAVAILABLE)
+        assertTrue("Разблокируйте" in AppErrorMapper.readableNetworkError(AppLanguage.RU, unavailable))
+        val linked = BackendException("Device is already linked", 409)
+        assertEquals("Device is already linked", AppErrorMapper.readableInviteError(AppLanguage.EN, linked))
+        val limited = BackendException("Too many subscription requests. Try again in 60 seconds.", 429)
+        assertTrue("Too many attempts" in AppErrorMapper.readableNetworkError(AppLanguage.EN, limited))
+    }
+
+    @Test
+    fun accountAndRecoveryGiveConsistentVerificationGuidance() {
+        val expired = BackendException("Verification code expired", 400)
+        val invalid = BackendException("Invalid verification code", 400)
+        val limited = BackendException("Too many verification attempts", 429)
+        for (screen in listOf(AppErrorMapper::readableRegistrationError,
+            AppErrorMapper::readableAccountSecurityError, AppErrorMapper::readablePasswordRecoveryError)) {
+            assertTrue(screen(AppLanguage.EN, expired).contains("Request a new code"))
+            assertTrue(screen(AppLanguage.RU, invalid).contains("Неверный код"))
+            assertTrue(screen(AppLanguage.RU, limited).contains("Запросите новый код"))
+        }
+    }
+
     @Test
     fun completedCredentialsConflictRequestsRefreshWhileUsernameConflictKeepsItsValidationMessage() {
         assertEquals(

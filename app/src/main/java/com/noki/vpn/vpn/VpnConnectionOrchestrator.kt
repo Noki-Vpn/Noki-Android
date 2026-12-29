@@ -175,9 +175,10 @@ internal class VpnConnectionOrchestrator(
     ): TunHandle? = tunFactory.establish(settings, underlay)
 
     @Synchronized
-    fun startCore(config: String): Boolean {
+    fun startCore(config: String, recoveryUnderlay: UnderlyingNetworkSnapshot? = null): Boolean {
         val activeTunnel = tunnel ?: return false
-        return core.start(config, activeTunnel.fd, activeTunnel.routingRules)
+        return if (recoveryUnderlay == null) core.start(config, activeTunnel.fd, activeTunnel.routingRules)
+        else core.startForUnderlay(config, activeTunnel.fd, activeTunnel.routingRules, recoveryUnderlay)
     }
 
     fun stopCore() {
@@ -189,11 +190,14 @@ internal class VpnConnectionOrchestrator(
 
     fun rebindNetwork(underlay: UnderlyingNetworkSnapshot): Boolean = core.rebindNetwork(underlay)
 
+    fun refreshNetworkMetadata(underlay: UnderlyingNetworkSnapshot): Boolean = core.refreshNetworkMetadata(underlay)
+
     fun invalidateDns(): Boolean = core.invalidateDns()
 
     fun updateYoutubeEndpoint(config: String, force: Boolean = false): Boolean = core.updateYoutubeEndpoint(config, force)
     fun prepareYoutubeProbe(quic: Boolean): VpnReadinessProbe? = core.prepareYoutubeProbe(quic)
     fun youtubeStalledTransports(): Int = core.youtubeStalledTransports()
+    fun tunResponseState(windowMillis: Long): Int = core.tunResponseState(windowMillis)
 
     fun wake() = core.wake()
 

@@ -11,6 +11,7 @@ object NetworkCapabilityPolicy {
     fun hasCompetingVpn(
         activeNetworkUsesVpn: Boolean,
         nokiState: VpnConnectionState,
-    ): Boolean = activeNetworkUsesVpn &&
+        ownTunPresent: Boolean = false,
+    ): Boolean = activeNetworkUsesVpn && !ownTunPresent &&
         (nokiState == VpnConnectionState.DISCONNECTED || nokiState == VpnConnectionState.FAILED)
 }

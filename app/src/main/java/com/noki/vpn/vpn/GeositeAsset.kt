@@ -12,6 +12,8 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.noki.vpn.data.BackendApiClient
 import com.noki.vpn.data.DomainRulePolicy
+import com.noki.vpn.data.SettingsRepository
+import io.nekohasekai.libbox.Libbox
 import kotlinx.coroutines.CancellationException
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -70,6 +72,41 @@ internal object GeositeAsset {
     fun install(context: Context, bytes: ByteArray, expectedVersion: String? = null) {
         val release = ByteArrayInputStream(bytes).use(::decodeRelease)
         require(expectedVersion == null || release.version == expectedVersion) { "geodata_version_mismatch" }
+        writeRelease(context, if (release.needsCompaction) packRelease(release) else bytes)
+    }
+
+    private fun validateSelectors(geosite: ByteArray, requested: Set<String>) {
+        for (fields in resolveDomains(geosite, requested).values) {
+            val expressions = fields.optJSONArray("domain_regex") ?: continue
+            for (index in 0 until expressions.length()) {
+                require(Libbox.isValidDomainRegex(expressions.getString(index))) { "geosite_regexp_invalid" }
+            }
+        }
+    }
+
+    fun validRegexRules(rules: List<String>): Boolean = rules.all { rule ->
+        !rule.startsWith("regexp:", ignoreCase = true) || Libbox.isValidDomainRegex(rule.substringAfter(':').trim())
+    }
+
+    /** Serialize validation, saving newly added selectors and GeoSite installation. */
+    @Synchronized
+    fun withValidatedNewRules(context: Context, added: List<String>, save: () -> Unit): Boolean {
+        val normalized = added.map { DomainRulePolicy.normalize(it) ?: return false }
+        // Validate at admission, not when reading preferences. Never silently drop a saved VPN rule.
+        if (!validRegexRules(normalized)) return false
+        val requested = normalized.filter { it.startsWith("geosite:") }.toSet()
+        if (requested.isNotEmpty() &&
+            runCatching { validateSelectors(readSnapshot(context).geosite, requested) }.isFailure) return false
+        save()
+        return true
+    }
+
+    @Synchronized
+    fun installForSavedRules(context: Context, bytes: ByteArray, expectedVersion: String) {
+        val release = ByteArrayInputStream(bytes).use(::decodeRelease)
+        require(release.version == expectedVersion) { "geodata_version_mismatch" }
+        val requested = DomainRulePolicy.geositeSelectors(SettingsRepository(context).load().advancedSettings)
+        if (requested.isNotEmpty()) validateSelectors(release.geosite, requested)
         writeRelease(context, if (release.needsCompaction) packRelease(release) else bytes)
     }
 
@@ -172,6 +209,9 @@ internal object GeositeAsset {
                 if (nestedField == 1) {
                     require(nestedWire == 2 && siteCode == null) { "geosite_code_invalid" }
                     siteCode = text(bytes, codeRange).lowercase(Locale.ROOT)
+                    // Duplicate field checks already covered these exact bytes. Skip the
+                    // remaining domains of an unselected tag without allocating each field.
+                    if (validated) break
                 }
             }
             val code = requireNotNull(siteCode) { "geosite_code_invalid" }
@@ -225,6 +265,7 @@ internal object GeositeAsset {
         }
         require(validated || russianDomains > 0) { "geosite_category_ru_empty" }
         require(requested.values.all { it.first() in seen }) { "geosite_tag_unknown" }
+        require(selected.values.all { it.isNotEmpty() }) { "geosite_selector_empty" }
         validatedDigest = digest
         return selected.mapValues { (_, fields) -> JSONObject().apply { fields.forEach { (key, values) -> put(key, JSONArray(values)) } } }
     }
@@ -279,7 +320,7 @@ class GeositeUpdateWorker(context: Context, parameters: WorkerParameters) : Coro
         val metadata = api.geodataMetadata()
         if (metadata != null && GeositeAsset.currentVersion(applicationContext) != metadata.version) {
             val bytes = api.downloadGeodata(metadata)
-            GeositeAsset.install(applicationContext, bytes, metadata.version)
+            GeositeAsset.installForSavedRules(applicationContext, bytes, metadata.version)
         }
         Result.success()
     } catch (cancelled: CancellationException) {

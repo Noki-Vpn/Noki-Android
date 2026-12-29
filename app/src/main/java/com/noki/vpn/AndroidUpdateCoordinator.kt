@@ -12,7 +12,6 @@ import androidx.work.*
 import com.noki.vpn.data.AuthTokenRefresher
 import com.noki.vpn.data.BackendException
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import java.io.IOException
 import android.content.ActivityNotFoundException
 import android.content.ClipData
@@ -27,6 +26,7 @@ import com.noki.vpn.data.AppLanguage
 import com.noki.vpn.data.BackendAndroidUpdate
 import com.noki.vpn.data.BackendApiClient
 import com.noki.vpn.data.SettingsRepository
+import com.noki.vpn.data.SettingsUnavailableException
 import com.noki.vpn.data.sha256Hex
 import java.io.File
 import kotlinx.coroutines.CancellationException
@@ -34,6 +34,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 private const val APK_MIME_TYPE = "application/vnd.android.package-archive"
 
@@ -54,7 +56,12 @@ internal fun interface AndroidUpdateStateLoader {
 class AndroidUpdateWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result {
         val repository = SettingsRepository(applicationContext)
-        val settings = repository.load()
+        val generation = repository.appLogGeneration()
+        val settings = try {
+            repository.load()
+        } catch (error: SettingsUnavailableException) {
+            return if (error.reason == SettingsUnavailableException.Reason.UNAVAILABLE) Result.retry() else Result.failure()
+        }
         val versionCode = inputData.getLong("version_code", 0)
         if (versionCode <= repository.currentAppVersionCode()) {
             AndroidUpdateCachePolicy.clearInstalledApks(applicationContext)
@@ -67,7 +74,7 @@ class AndroidUpdateWorker(context: Context, parameters: WorkerParameters) : Coro
         val auth = AuthSessionCoordinator(repository, AuthTokenRefresher(repository, api)).apply { restore(settings) }
         val coordinator = AndroidUpdateCoordinator(applicationContext as Application, repository, api, auth) { event ->
             repository.recordAppLog(category = "android_update", message = event.message,
-                details = event.details, errorType = event.errorType)
+                details = event.details, errorType = event.errorType, expectedGeneration = generation)
         }
         val russian = settings.personalizationSettings.language == AppLanguage.RU
         val manager = applicationContext.getSystemService(NotificationManager::class.java)
@@ -87,10 +94,14 @@ class AndroidUpdateWorker(context: Context, parameters: WorkerParameters) : Coro
                 architecture = requireNotNull(inputData.getString("architecture")),
                 apkUrl = requireNotNull(inputData.getString("url")), apkSha256 = inputData.getString("sha256"),
                 apkSizeBytes = inputData.getLong("size", 0).takeIf { it > 0 })
-            val file = coordinator.download(update) {
-                val latest = repository.load()
-                check(latest.isAuthenticated && latest.backendDeviceId == settings.backendDeviceId) { "auth_required" }
+            val file = serializeDownload {
+                coordinator.download(update) {
+                    val latest = repository.load()
+                    check(latest.isAuthenticated && latest.backendDeviceId == settings.backendDeviceId) { "auth_required" }
+                }
             }
+            // Replacement or logout may have cancelled this worker while the download was finishing.
+            currentCoroutineContext().ensureActive()
             val action = AppNotificationAction.OpenSecurityUpdate
             val installIntent = PendingIntent.getActivity(applicationContext, 235,
                 Intent(applicationContext, MainActivity::class.java).apply {
@@ -98,6 +109,7 @@ class AndroidUpdateWorker(context: Context, parameters: WorkerParameters) : Coro
                     putExtra(MainActivity.EXTRA_APP_NOTIFICATION_ACTION_NONCE,
                         AppNotificationActionNonceStore.issue(applicationContext, action = action))
                 }, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            currentCoroutineContext().ensureActive()
             if (Build.VERSION.SDK_INT < 33 || androidx.core.content.ContextCompat.checkSelfPermission(
                     applicationContext, android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
                 manager.notify(READY_NOTIFICATION, NotificationCompat.Builder(applicationContext, CHANNEL)
@@ -110,7 +122,9 @@ class AndroidUpdateWorker(context: Context, parameters: WorkerParameters) : Coro
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            if (runAttemptCount < 5 && (error is IOException || error is BackendException && error.statusCode in 500..599)) {
+            if (error is SettingsUnavailableException && error.reason == SettingsUnavailableException.Reason.UNAVAILABLE) {
+                Result.retry()
+            } else if (runAttemptCount < 5 && (error is IOException || error is BackendException && error.statusCode in 500..599)) {
                 Result.retry()
             } else {
                 Result.failure(workDataOf("version_code" to versionCode,
@@ -125,16 +139,41 @@ class AndroidUpdateWorker(context: Context, parameters: WorkerParameters) : Coro
         private const val DOWNLOAD_NOTIFICATION = 52_101
         internal const val READY_NOTIFICATION = 52_102
 
-        internal fun enqueue(context: Context, update: AndroidUpdateInfo, deviceId: String) {
+        private val enqueueMutex = Mutex()
+        private val downloadMutex = Mutex()
+
+        internal fun workTag(update: AndroidUpdateInfo, deviceId: String): String =
+            "android_update:" + AndroidUpdateCachePolicy.offerDigest(update, deviceId)
+
+        internal fun matchingWork(items: List<WorkInfo>, update: AndroidUpdateInfo?, deviceId: String): WorkInfo? {
+            if (update == null || deviceId.isBlank()) return null
+            val tag = workTag(update, deviceId)
+            val matching = items.filter { tag in it.tags }
+            return matching.firstOrNull { !it.state.isFinished } ?: matching.firstOrNull()
+        }
+
+        internal suspend fun enqueue(
+            context: Context, update: AndroidUpdateInfo, deviceId: String, isCurrent: () -> Boolean = { true },
+        ): Boolean = enqueueMutex.withLock {
+            if (deviceId.isBlank() || !isCurrent()) return@withLock false
+            val manager = WorkManager.getInstance(context)
+            val items = manager.getWorkInfosForUniqueWorkFlow(WORK_NAME).first()
+            if (!isCurrent()) return@withLock false
+            if (matchingWork(items, update, deviceId)?.state?.isFinished == false) return@withLock true
             val request = OneTimeWorkRequestBuilder<AndroidUpdateWorker>()
+                .addTag(workTag(update, deviceId))
                 .setInputData(workDataOf("version_code" to update.versionCode, "version_name" to update.versionName,
                     "architecture" to update.architecture, "url" to update.apkUrl, "sha256" to update.apkSha256,
                     "size" to (update.apkSizeBytes ?: 0), "device_id" to deviceId))
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, java.util.concurrent.TimeUnit.SECONDS)
                 .build()
-            WorkManager.getInstance(context).enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.KEEP, request)
+            // The one active download belongs to the exact offer and device; replace stale work.
+            manager.enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.REPLACE, request).await()
+            true
         }
+
+        internal suspend fun <T> serializeDownload(block: suspend () -> T): T = downloadMutex.withLock { block() }
     }
 }
 
@@ -281,12 +320,12 @@ internal class AndroidUpdateCoordinator(
     ): AndroidUpdateUiState {
         val currentVersionCode = repository.currentAppVersionCode()
         val currentVersionName = repository.currentAppVersionName()
-        val update = try {
+        val uiUpdate = try {
             backendApi.androidUpdate(
                 token = token,
                 versionCode = currentVersionCode,
                 abis = Build.SUPPORTED_ABIS.toList(),
-            )
+            ).toAndroidUpdateInfoOrNull(currentVersionCode)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Throwable) {
@@ -303,27 +342,25 @@ internal class AndroidUpdateCoordinator(
         }
 
         currentCoroutineContext().ensureActive()
-        val uiUpdate = update.toAndroidUpdateInfoOrNull(currentVersionCode)
         if (uiUpdate == null) {
             repository.clearAndroidUpdateAvailable()
         } else {
             repository.markAndroidUpdateAvailable()
         }
-        val download = observeDownloads().first()
+        val download = matchingDownload(observeDownloads().first(), uiUpdate)
         return AndroidUpdateUiState(
             currentVersionName = currentVersionName,
             update = uiUpdate,
             isDownloading = download != null && !download.state.isFinished,
             isReadyToInstall = readyFile(download, uiUpdate) != null,
             error = download?.takeIf { it.state == WorkInfo.State.FAILED }?.outputData?.getString("error"),
-        ).retainRequirement(fallbackState)
+        )
     }
 
     private fun BackendAndroidUpdate.toAndroidUpdateInfoOrNull(currentVersionCode: Long): AndroidUpdateInfo? {
         if (!updateAvailable) return null
-        val code = versionCode ?: return null
-        if (code <= currentVersionCode) return null
-        val url = apkUrl?.takeIf { it.isNotBlank() } ?: return null
+        val code = requireNotNull(versionCode?.takeIf { it > currentVersionCode })
+        val url = requireNotNull(apkUrl?.takeIf { it.isNotBlank() })
         return AndroidUpdateInfo(
             versionCode = code,
             versionName = versionName?.takeIf { it.isNotBlank() } ?: code.toString(),
@@ -338,7 +375,13 @@ internal class AndroidUpdateCoordinator(
 
     internal fun observeDownloads() = WorkManager.getInstance(app)
         .getWorkInfosForUniqueWorkFlow(AndroidUpdateWorker.WORK_NAME)
-        .map { items -> items.firstOrNull { !it.state.isFinished } ?: items.maxByOrNull { it.outputData.getLong("version_code", 0) } }
+
+    internal suspend fun matchingDownload(items: List<WorkInfo>, update: AndroidUpdateInfo?): WorkInfo? {
+        if (update == null || items.isEmpty()) return null
+        val device = try { withContext(Dispatchers.IO) { repository.load().backendDeviceId } }
+        catch (_: SettingsUnavailableException) { return null } // Never launch work for an unverified session.
+        return AndroidUpdateWorker.matchingWork(items, update, device)
+    }
 
     internal fun readyFile(work: WorkInfo?, update: AndroidUpdateInfo?): File? {
         if (update == null || update.versionCode <= repository.currentAppVersionCode()) return null

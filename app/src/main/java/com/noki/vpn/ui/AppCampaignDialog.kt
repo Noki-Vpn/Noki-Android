@@ -1,6 +1,13 @@
 package com.noki.vpn.ui
 
+import android.text.SpannableString
+import android.text.style.URLSpan
+import android.text.util.Linkify
+import android.widget.Toast
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -17,6 +24,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.noki.vpn.MainViewModel
@@ -32,6 +50,55 @@ import java.time.Instant
 
 private fun AppCampaign.heading(language: AppLanguage) = title.ifBlank {
     if (kind == "email") tr(language, "Привяжите почту", "Link your email") else ""
+}
+
+@Composable
+private fun CampaignText(text: String, language: AppLanguage, size: TextUnit = 16.sp, height: TextUnit = 23.sp) {
+    val browser = LocalUriHandler.current
+    val context = LocalContext.current
+    val accent = NokiAccentPrimary
+    val annotated = remember(text, language, browser, context, accent) {
+        val spans = SpannableString(text)
+        Linkify.addLinks(spans, Linkify.WEB_URLS)
+        val styles = TextLinkStyles(SpanStyle(color = accent, textDecoration = TextDecoration.Underline))
+        buildAnnotatedString {
+            append(text)
+            for (span in spans.getSpans(0, text.length, URLSpan::class.java)) {
+                val url = span.url.trimEnd('.', ',', '!', '?', ';', ':', '»')
+                if (!url.startsWith("https://", true) && !url.startsWith("http://", true)) continue
+                val link = LinkAnnotation.Url(url, styles) {
+                    try {
+                        browser.openUri(url)
+                    } catch (_: IllegalArgumentException) {
+                        Toast.makeText(context, tr(language, "Не удалось открыть ссылку", "Could not open link"),
+                            Toast.LENGTH_SHORT).show()
+                    }
+                }
+                val start = spans.getSpanStart(span)
+                val end = spans.getSpanEnd(span) - (span.url.length - url.length)
+                if (start < end) addLink(link, start, end)
+            }
+        }
+    }
+    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    // Wrapped links can overlap neighbouring text in Compose's expanded touch bounds.
+    // Hit-test actual glyphs for taps. Keyboard and accessibility use the link annotations.
+    val taps = if (!annotated.hasLinkAnnotations(0, text.length)) Modifier else Modifier.pointerInput(annotated) {
+        awaitEachGesture {
+            val down = awaitFirstDown(pass = PointerEventPass.Initial)
+            val up = waitForUpOrCancellation(PointerEventPass.Initial) ?: return@awaitEachGesture
+            val result = layout ?: return@awaitEachGesture
+            up.consume()
+            val caret = result.getOffsetForPosition(down.position)
+            val index = (caret downTo caret - 1).firstOrNull {
+                it in text.indices && down.position in result.getBoundingBox(it)
+            } ?: return@awaitEachGesture
+            val link = annotated.getLinkAnnotations(index, index + 1).firstOrNull()?.item ?: return@awaitEachGesture
+            link.linkInteractionListener?.onClick(link)
+        }
+    }
+    Text(annotated, modifier = taps, fontSize = size, lineHeight = height, color = NokiTextPrimary,
+        onTextLayout = { layout = it })
 }
 
 internal fun AppCampaign.historyItem(language: AppLanguage): BackendAppNotification {
@@ -81,9 +148,10 @@ internal fun CampaignHost(
     if (blocked) return
     val item = current
     if (item == null) {
-        if (active && history != null) NokiDialog(history.title, close) {
+        if (active && history != null) NokiDialog(history.title, close,
+            titleContent = { size, height -> CampaignText(history.title, language, size, height) }) {
             if (failure) {
-                if (history.message != history.title) Text(history.message, color = NokiTextPrimary)
+                if (history.message != history.title) CampaignText(history.message, language)
                 Text(tr(language, "Не удалось открыть уведомление", "Could not load notification"), color = NokiTextSecondary)
                 NokiActionButton(tr(language, "Повторить", "Retry"), { retry++ })
             } else Text(tr(language, "Загрузка…", "Loading…"), color = NokiTextSecondary)
@@ -114,7 +182,9 @@ internal fun CampaignDialog(
     var confirmFailed by remember { mutableStateOf(false) }
     var retry by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
-    NokiDialog(item.heading(language), onClose, maxWidth = 440.dp) {
+    val title = item.heading(language)
+    NokiDialog(title, onClose, maxWidth = 440.dp,
+        titleContent = { size, height -> CampaignText(title, language, size, height) }) {
         // This content is composed only when it is the frontmost Noki overlay.
         LaunchedEffect(retry) {
             if (!confirmed) {
@@ -129,7 +199,7 @@ internal fun CampaignDialog(
                 Modifier.fillMaxWidth().heightIn(max = if (isTelevision) 205.dp else 360.dp)
                     .clip(RoundedCornerShape(16.dp)))
         }
-        if (item.message.isNotBlank()) Text(item.message, fontSize = 16.sp, lineHeight = 23.sp, color = NokiTextPrimary)
+        if (item.message.isNotBlank()) CampaignText(item.message, language)
         if (confirmFailed) {
             Text(tr(language, "Нет связи с сервером", "Server unavailable"), color = NokiError)
             NokiActionButton(tr(language, "Повторить", "Retry"), { retry++ }, primary = false)

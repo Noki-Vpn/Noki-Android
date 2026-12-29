@@ -6,6 +6,7 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.messaging.FirebaseMessaging
 import com.noki.vpn.data.BackendApiClient
 import com.noki.vpn.data.SettingsRepository
+import com.noki.vpn.data.SettingsUnavailableException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -56,6 +57,7 @@ object FcmTokenRegistrar {
     ) {
         if (!isFirebaseConfigured(context)) return
 
+        val generation = repository.appLogGeneration()
         val task = runCatching { FirebaseMessaging.getInstance().token }
             .getOrElse { error ->
                 repository.recordAppLog(
@@ -63,10 +65,12 @@ object FcmTokenRegistrar {
                     level = "error",
                     message = "fcm_token_fetch_failed",
                     errorType = error::class.java.simpleName,
+                    expectedGeneration = generation,
                 )
                 return
             }
         task.addOnSuccessListener { fcmToken ->
+            if (generation != repository.appLogGeneration()) return@addOnSuccessListener
             registerKnownToken(
                 repository = repository,
                 backendApi = backendApi,
@@ -79,6 +83,7 @@ object FcmTokenRegistrar {
                 level = "error",
                 message = "fcm_token_fetch_failed",
                 errorType = error::class.java.simpleName,
+                expectedGeneration = generation,
             )
         }
     }
@@ -94,6 +99,7 @@ object FcmTokenRegistrar {
         }
         val cleanToken = fcmToken
         val tokenHash = sha256(cleanToken)
+        val generation = repository.appLogGeneration()
 
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val ownerJob = currentCoroutineContext()[Job]
@@ -125,6 +131,9 @@ object FcmTokenRegistrar {
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (_: SettingsUnavailableException) {
+                // Retry from the UI/service ticker without clearing another session's marker.
+                return@launch
             } catch (error: Exception) {
                 registrationOwner.commitIfCurrent(ownerJob) {
                     repository.clearLastRegisteredFcmTokenHash()
@@ -133,6 +142,7 @@ object FcmTokenRegistrar {
                         level = "error",
                         message = "fcm_token_registration_failed",
                         errorType = error::class.java.simpleName,
+                        expectedGeneration = generation,
                     )
                 }
             } finally {

@@ -52,7 +52,8 @@ object EndpointGroupPolicy {
     ): String {
         settings.manualEndpointGroupKey.trim().takeIf { it.isNotBlank() }?.let { return normalizedGroupKey(it) }
         val code = settings.manualEndpointCode.ifBlank { profile.endpointCode }
-        return endpointOptions.firstOrNull { it.code == code }?.let { normalizedGroupKey(groupKey(it)) }.orEmpty()
+        return endpointOptions.firstOrNull { it.code == code }?.let(::groupKey)
+            ?: profile.takeIf { code.isNotBlank() && it.endpointCode == code }?.let(::groupKey).orEmpty()
     }
 
     fun settingsAfterSelection(
@@ -90,7 +91,19 @@ object EndpointGroupPolicy {
             }.filter { groupKey(it) == targetGroup }
         }
         val legacyCode = settings.manualEndpointCode.trim()
-        return candidates.firstOrNull { it.code == legacyCode }?.let(::listOf) ?: candidates
+        // A protocol-only choice has no pin. A missing legacy pin cannot choose a different transport.
+        return if (legacyCode.isBlank()) candidates else emptyList()
+    }
+
+    internal fun startupAlternatives(
+        remaining: List<BackendEndpointCandidate>,
+        settings: AdvancedSettings,
+        attemptedGroups: Set<String>,
+    ): List<BackendEndpointCandidate> {
+        if (settings.endpointSelectionMode == EndpointSelectionMode.MANUAL && !settings.gamingModeEnabled) {
+            return manualCandidates(remaining, settings)
+        }
+        return remaining.filter { groupKey(it) !in attemptedGroups }.ifEmpty { remaining }
     }
 
     fun selectManualCandidate(

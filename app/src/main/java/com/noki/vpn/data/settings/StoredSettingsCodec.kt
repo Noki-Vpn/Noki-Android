@@ -7,13 +7,26 @@ internal class StoredSettingsCodec(
     private val defaults: () -> StoredSettings,
 ) {
     fun decode(raw: String?, persistMigration: ((StoredSettings) -> Unit)? = null): StoredSettings {
-        if (raw.isNullOrBlank()) return defaults()
-        val json = runCatching { JSONObject(raw) }.getOrElse { return defaults() }
+        if (raw == null) return defaults()
+        val json = try {
+            JSONObject(raw)
+        } catch (_: Exception) {
+            throw SettingsUnavailableException(SettingsUnavailableException.Reason.CORRUPT)
+        }
         val migrateRuDefault = json.optInt("ruRelayDefaultsVersion") < 4
         val migrateGeositeRule = json.optInt("geositeRuleVersion") < 1
         var routeSelectionMigrated = false
         val migrated = runCatching {
-            val decoded = decode(json).let { settings ->
+            val storedSelection = decode(json)
+            val manual = storedSelection.advancedSettings
+            // Resolve the original transport before a new catalog can reuse the same endpoint code.
+            val decoded = if (manual.endpointSelectionMode == EndpointSelectionMode.MANUAL &&
+                manual.manualEndpointCode.isNotBlank() && manual.manualEndpointGroupKey.isBlank()
+            ) {
+                storedSelection.copy(advancedSettings = manual.copy(manualEndpointGroupKey =
+                    EndpointGroupPolicy.resolveManualGroupKey(manual, storedSelection.endpointOptions, storedSelection.profile)))
+            } else storedSelection
+            val defaultsApplied = decoded.let { settings ->
                 if (!migrateRuDefault) settings else settings.copy(
                     advancedSettings = RuntimeProfilePolicy.normalizeRouteModes(settings.advancedSettings.copy(
                         ruRelayEnabled = true, gamingModeEnabled = false)),
@@ -31,8 +44,8 @@ internal class StoredSettingsCodec(
                 if (!migrateGeositeRule || explicitLegacyVpn) settings else settings.copy(
                     advancedSettings = DomainRulePolicy.addBypass(advanced, DomainRulePolicy.RUSSIAN_RESOURCES_RULE))
             }
-            val selected = RuntimeProfilePolicy.normalizeRouteSelection(decoded)
-            routeSelectionMigrated = selected != decoded
+            val selected = RuntimeProfilePolicy.normalizeRouteSelection(defaultsApplied)
+            routeSelectionMigrated = selected != defaultsApplied || decoded != storedSelection
             val permitted = selected.copy(advancedSettings = RuntimeProfilePolicy.normalizeAdvancedSettings(selected.advancedSettings, selected.userProfile))
             val stored = if (json.has("youtubeCascade") && !json.isNull("youtubeCascade")) permitted.copy(
                 profile = RuntimeProfilePolicy.profileAfterServerSelection(permitted.profile),
@@ -40,7 +53,10 @@ internal class StoredSettingsCodec(
             if (json.optInt("russianDirectDefaultsVersion") >= 1) stored else stored.copy(selectedPackages = DefaultStoredSettingsFactory.updatedDefaultPackages(
                 stored.selectedPackages, stored.filterMode,
             ))
-        }.getOrElse { return defaults() }
+        }.getOrElse { error ->
+            if (error !is Exception) throw error
+            throw SettingsUnavailableException(SettingsUnavailableException.Reason.CORRUPT)
+        }
         if (migrateRuDefault || migrateGeositeRule || routeSelectionMigrated) persistMigration?.invoke(migrated)
         return migrated
     }
@@ -77,6 +93,7 @@ internal class StoredSettingsCodec(
         .put("spiderX", settings.profile.spiderX)
         .put("entryRoute", settings.profile.entryRoute)
         .put("ipv6EgressAvailable", settings.profile.ipv6EgressAvailable)
+        .put("ipv6CapabilityCheckedAtMillis", settings.profile.ipv6CapabilityCheckedAtMillis)
         .put("entryRouteExpiresAt", settings.profile.entryRouteExpiresAt)
         .put("multiHopRuntime", settings.profile.multiHop?.let { route -> JSONObject()
             .put("version", route.version).put("selection", encodeMultiHopSettings(route.selection))
@@ -179,6 +196,7 @@ internal class StoredSettingsCodec(
             spiderX = json.optString("spiderX", "/"),
             entryRoute = json.optBoolean("entryRoute"),
             ipv6EgressAvailable = json.opt("ipv6EgressAvailable") == true,
+            ipv6CapabilityCheckedAtMillis = json.optLong("ipv6CapabilityCheckedAtMillis", 0L),
             entryRouteExpiresAt = json.optLong("entryRouteExpiresAt").takeIf { it > 0 },
             multiHop = json.optJSONObject("multiHopRuntime")?.let { route -> BackendMultiHopSession(
                 selection = decodeMultiHopSettings(route.getJSONObject("selection")),

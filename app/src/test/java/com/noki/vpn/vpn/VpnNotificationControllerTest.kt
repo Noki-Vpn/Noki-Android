@@ -9,6 +9,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.provider.Settings
@@ -16,6 +17,29 @@ import android.provider.Settings
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class VpnNotificationControllerTest {
+    @Test
+    fun `VPN failures hide raw details and report traffic protection only when confirmed`() {
+        val factory = VpnNotificationFactory(RuntimeEnvironment.getApplication(), 1001)
+        val raw = "tcp failed api.test secret=token"
+        factory.language = AppLanguage.EN
+        val uncertain = factory.createStatus(raw, trafficBlocked = false, retrying = true)
+        assertEquals("VPN error (VPN-01)", uncertain.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+        assertEquals("VPN is disconnected. Traffic blocking could not be verified.",
+            uncertain.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+        val released = factory.createStatus("watchdog_recovery_exhausted", retrying = true)
+        assertEquals("VPN is disconnected. Noki is trying to reconnect.",
+            released.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+        factory.language = AppLanguage.RU
+        val blocked = factory.createStatus("watchdog_recovery_exhausted_lockdown", trafficBlocked = true, retrying = true)
+        assertEquals("Соединение с VPN потеряно", blocked.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+        assertEquals("Трафик VPN заблокирован. Восстанавливаем подключение.",
+            blocked.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+        val stopped = factory.createStatus(raw, trafficBlocked = true)
+        assertEquals("Ошибка VPN (VPN-01)", stopped.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+        assertEquals("Трафик заблокирован. Подключитесь снова или отключите VPN.",
+            stopped.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+    }
+
     @Test
     fun `system channel hides the whole vpn notice and service never reopens it`() {
         val context = RuntimeEnvironment.getApplication()

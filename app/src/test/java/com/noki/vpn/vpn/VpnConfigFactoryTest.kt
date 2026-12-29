@@ -20,28 +20,70 @@ import org.junit.Test
 class VpnConfigFactoryTest {
     @Test fun dualStackCapturedByTunOnlyUsesAnAvailableExit() {
         val settings = AdvancedSettings(youtubeNoAdsEnabled = true)
-        val main = JSONObject(VpnConfigFactory.build(profile().copy(ipv6EgressAvailable = true), settings, geosite))
+        val main = JSONObject(VpnConfigFactory.build(profile().copy(ipv6EgressAvailable = true), settings, geosite, youtubeRemote()))
         val wg = BackendRuWireGuardConfig("203.0.113.10:51820",
             java.util.Base64.getEncoder().encodeToString(ByteArray(32) { 2 }), "10.240.7.2/32",
             listOf("10.240.7.1"), 1280, listOf("0.0.0.0/0", "::/0"), "fd4e:6f6b:6900::af0:702/128")
         fun relay(available: Boolean) = JSONObject(VpnConfigFactory.buildWireGuard(wg, ByteArray(32) { 1 },
-            settings.copy(ruRelayEnabled = true), geosite, entryRouteGateway = "10.240.7.1",
+            settings.copy(ruRelayEnabled = true), geosite, youtubeRemote(), entryRouteGateway = "10.240.7.1",
             ipv6EgressAvailable = available))
         val throughRelay = relay(true)
         assertEquals(wg.addressV6, throughRelay.getJSONArray("endpoints").getJSONObject(0).getJSONArray("address").getString(1))
         for (config in listOf(main, throughRelay)) {
+            assertProtectedDnsRoutes(config)
+            assertYoutubeTransport(config)
             assertEquals("prefer_ipv6", config.getJSONObject("dns").getString("strategy"))
             assertFalse(rules(config).any { it.optInt("ip_version") == 6 && it.length() == 3 && it.optString("action") == "reject" })
             assertTrue(config.getJSONArray("inbounds").getJSONObject(0).getJSONArray("address").getString(1).endsWith("/128"))
-            val dns = config.getJSONObject("dns").getJSONArray("rules").getJSONObject(0)
-            assertEquals("predefined", dns.getString("action"))
-            assertTrue(dns.toString().contains("AAAA"))
-            assertTrue(dns.toString().contains("googlevideo.com"))
+            assertYoutubeDnsGuard(config)
+            val route = rules(config)
+            val reject = route.single { it.optString("action") == "reject" &&
+                it.optJSONArray("rules")?.optJSONObject(0)?.optInt("ip_version") == 6 }
+            assertEquals("and", reject.getString("mode"))
+            assertTrue(reject.getBoolean("no_drop"))
+            assertTrue(reject.getJSONArray("rules").getJSONObject(1).toString().contains("googlevideo.com"))
+            assertTrue(route.indexOf(reject) > route.indexOfFirst { it.optString("action") == "sniff" })
+            val unsupported = reject.getJSONArray("rules").getJSONObject(2)
+            assertEquals("or", unsupported.getString("mode"))
+            assertEquals("udp", unsupported.getJSONArray("rules").getJSONObject(0).getString("network"))
+            assertTrue(unsupported.getJSONArray("rules").getJSONObject(1).getJSONArray("ip_cidr").toString().contains("fc00::/7"))
+            val resolve = route.single { it.optBoolean("use_detected_domain") }
+            assertEquals("resolve", resolve.getString("action"))
+            assertEquals("ipv4_only", resolve.getString("strategy"))
+            assertFalse(resolve.has("server")) // Keep the node DNS and its configured fallback.
+            assertEquals("and", resolve.getString("mode"))
+            val conditions = resolve.getJSONArray("rules")
+            assertEquals(6, conditions.getJSONObject(0).getInt("ip_version"))
+            assertEquals(reject.getJSONArray("rules").getJSONObject(1).toString(), conditions.getJSONObject(1).toString())
+            assertEquals("tcp", conditions.getJSONObject(2).getString("network"))
+            assertTrue(route.indexOf(reject) < route.indexOf(resolve))
+            assertTrue(route.indexOf(resolve) < route.indexOfFirst { it.has("outbound") })
         }
         assertEquals("ipv4_only", relay(false).getJSONObject("dns").getString("strategy"))
+        assertFalse(rules(relay(false)).any { it.optBoolean("use_detected_domain") })
         assertFalse(relay(false).getJSONArray("endpoints").toString().contains("::/0"))
         assertEquals(2, relay(true).getJSONArray("endpoints").getJSONObject(0).getJSONArray("address").length())
         assertEquals(6, rules(relay(false)).first().getInt("ip_version"))
+    }
+
+    @Test fun dualStackWithoutDedicatedYoutubeDoesNotFilterYoutubeDnsOrAddresses() {
+        val config = JSONObject(VpnConfigFactory.build(profile().copy(ipv6EgressAvailable = true),
+            AdvancedSettings(), geosite, youtubeRemote()))
+        assertEquals("prefer_ipv6", config.getJSONObject("dns").getString("strategy"))
+        assertFalse(config.toString().contains("googlevideo.com"))
+        assertFalse(config.toString().contains("youtube-ru"))
+        assertFalse(rules(config).any { it.optBoolean("use_detected_domain") })
+        assertFalse(rules(config).any { it.optInt("ip_version") == 6 })
+    }
+
+    private fun assertYoutubeDnsGuard(config: JSONObject) {
+        val guard = config.getJSONObject("dns").getJSONArray("rules").getJSONObject(0)
+        assertEquals("predefined", guard.getString("action"))
+        assertEquals("NOERROR", guard.getString("rcode"))
+        assertEquals("and", guard.getString("mode"))
+        val match = guard.getJSONArray("rules")
+        assertTrue(match.getJSONObject(0).toString().contains("googlevideo.com"))
+        assertEquals("""["AAAA","HTTPS","SVCB"]""", match.getJSONObject(1).getJSONArray("query_type").toString())
     }
 
     @Test fun youtubeTcpFallbackIsLocalAndOnlyForDedicatedMode() {
@@ -234,7 +276,7 @@ class VpnConfigFactoryTest {
                     assertYoutubeTransport(config)
                     val dnsRules = config.getJSONObject("dns").getJSONArray("rules")
                     val matches = (0 until dnsRules.length()).map(dnsRules::getJSONObject)
-                        .filter { it.toString().contains("googlevideo.com") }
+                        .filter { it.has("server") && it.toString().contains("googlevideo.com") }
                     assertEquals(listOf("youtube-node-dns", "youtube-egress-dns", "bootstrap"), matches.map { it.getString("server") })
                 }
                 val outbound = config.getJSONArray("outbounds").getJSONObject(0)
@@ -242,6 +284,7 @@ class VpnConfigFactoryTest {
                 assertEquals("quic", outbound.getString("transport"))
                 assertEquals(if (gaming) "gaming" else "balanced", outbound.getString("mode"))
                 assertEquals("bootstrap", outbound.getJSONObject("domain_resolver").getString("server"))
+        assertEquals("prefer_ipv4", outbound.getJSONObject("domain_resolver").getString("strategy"))
                 val dns = config.getJSONObject("dns")
                 val resolver = dns.getJSONArray("servers").getJSONObject(0)
                 assertEquals("tcp", resolver.getString("type"))
@@ -288,9 +331,11 @@ class VpnConfigFactoryTest {
             assertEquals(transport, outbound.getString("transport"))
             assertFalse(outbound.has("ip_tunnel"))
             assertEquals("bootstrap", outbound.getJSONObject("domain_resolver").getString("server"))
+        assertEquals("prefer_ipv4", outbound.getJSONObject("domain_resolver").getString("strategy"))
             val probeOutbound = JSONObject(VpnConfigFactory.buildProbe(profile)).getJSONArray("outbounds").getJSONObject(0)
             assertFalse(probeOutbound.has("ip_tunnel"))
             assertEquals("bootstrap", probeOutbound.getJSONObject("domain_resolver").getString("server"))
+        assertEquals("prefer_ipv4", probeOutbound.getJSONObject("domain_resolver").getString("strategy"))
             assertEquals("198.18.0.1", config.getJSONArray("inbounds").getJSONObject(0)
                 .getJSONArray("dns_address").getString(0))
         }
@@ -399,6 +444,11 @@ class VpnConfigFactoryTest {
                 JSONObject(VpnConfigFactory.buildWireGuard(wg, ByteArray(32) { 1 },
                     settings.copy(ruRelayEnabled = true), geosite, secondary))
             for (config in configs) {
+                assertProtectedDnsRoutes(config)
+                assertFalse(config.toString().contains("googleapis.cn"))
+                val sniffers = rules(config).single { it.optString("action") == "sniff" }.getJSONArray("sniffer")
+                assertTrue("HTTP/3 domain routing must not depend on YouTube mode",
+                    (0 until sniffers.length()).any { sniffers.getString(it) == "quic" })
                 val directRu = rules(config).filter { it.optString("outbound") == "direct" && it.toString().contains("russian.example") }
                 assertEquals(if (enabled) 1 else 0, directRu.size)
                 val dns = config.getJSONObject("dns").getJSONArray("rules")
@@ -471,22 +521,24 @@ class VpnConfigFactoryTest {
     @Test
     fun explicitVpnDomainPrecedesAnOverlappingCustomBypassForTrafficAndDns() {
         val config = JSONObject(VpnConfigFactory.build(profile(), AdvancedSettings(
-            alwaysOnDomains = listOf("full:api.example.com", "full:russian.example"),
-            bypassDomains = listOf("domain:example.com", DomainRulePolicy.RUSSIAN_RESOURCES_RULE),
+            alwaysOnDomains = listOf("full:api.example.com", "full:russian.example", "full:api.googleapis.cn"),
+            bypassDomains = listOf("domain:example.com", "domain:googleapis.cn", DomainRulePolicy.RUSSIAN_RESOURCES_RULE),
         ), geosite))
+        assertProtectedDnsRoutes(config)
         val traffic = rules(config)
         val primary = traffic.indexOfFirst { it.optString("outbound") == "proxy" }
-        val custom = traffic.indexOfFirst { it.optJSONArray("domain_suffix")?.toString() == "[\"example.com\"]" }
+        val customSuffixes = """["example.com","googleapis.cn"]"""
+        val custom = traffic.indexOfFirst { it.optString("outbound") == "direct" && it.optJSONArray("domain_suffix")?.toString() == customSuffixes }
         val russian = traffic.indexOfFirst { it.optJSONArray("domain_suffix")?.toString() == "[\"russian.example\"]" }
-        assertTrue(russian in 0 until primary)
+        assertTrue(primary in 0 until russian)
         assertTrue(primary in 0 until custom)
 
         val dnsArray = config.getJSONObject("dns").getJSONArray("rules")
         val dns = (0 until dnsArray.length()).map(dnsArray::getJSONObject)
         val protectedDns = dns.indexOfFirst { it.optString("server") == "noki-node-dns" }
-        val customDns = dns.indexOfFirst { it.optJSONArray("domain_suffix")?.toString() == "[\"example.com\"]" }
+        val customDns = dns.indexOfFirst { it.optString("server") == "bootstrap" && it.optJSONArray("domain_suffix")?.toString() == customSuffixes }
         val russianDns = dns.indexOfFirst { it.optJSONArray("domain_suffix")?.toString() == "[\"russian.example\"]" }
-        assertTrue(russianDns in 0 until protectedDns)
+        assertTrue(protectedDns in 0 until russianDns)
         assertTrue(protectedDns in 0 until customDns)
         assertEquals(traffic[primary].getJSONArray("domain").toString(),
             dns[protectedDns].getJSONArray("domain").toString())
@@ -519,11 +571,11 @@ class VpnConfigFactoryTest {
             val underlayMatches = (0 until dnsRules.length()).map(dnsRules::getJSONObject)
                 .filter { it.optString("server") == "bootstrap" }
                 .map { JSONObject(it.toString()).apply { remove("server") } }
-            assertEquals(3, trafficMatches.size)
+            assertEquals(2, trafficMatches.size)
             assertEquals(trafficMatches.size, underlayMatches.size)
             assertEquals(trafficMatches.map(JSONObject::toString).toSet(), underlayMatches.map(JSONObject::toString).toSet())
             assertTrue(underlayMatches.any { it.optJSONArray("domain_suffix")?.toString() == "[\"russian.example\"]" })
-            assertTrue(underlayMatches.any { it.optJSONArray("domain_suffix")?.toString() == "[\"googleapis.cn\"]" })
+            assertFalse(underlayMatches.any { it.toString().contains("googleapis.cn") })
             val custom = underlayMatches.single { it.toString().contains("local.example") }
             assertTrue(custom.toString().contains("domain_regex"))
             assertTrue(custom.toString().contains("exact.example"))
@@ -547,16 +599,18 @@ class VpnConfigFactoryTest {
         val config = JSONObject(VpnConfigFactory.build(profile(), AdvancedSettings(
             youtubeNoAdsEnabled = true, bypassDomains = listOf("geosite:youtube"),
         ), geosite, youtubeRemote()))
+        assertProtectedDnsRoutes(config)
         val dnsRules = config.getJSONObject("dns").getJSONArray("rules")
         val matches = (0 until dnsRules.length()).map(dnsRules::getJSONObject)
-            .filter { it.toString().contains("googlevideo.com") }
+            .filter { it.has("server") && it.toString().contains("googlevideo.com") }
         assertEquals(3, matches.size)
         val preferred = matches.first()
         assertEquals("youtube-node-dns", preferred.getString("server"))
         assertEquals("evaluate", preferred.getString("action"))
         assertEquals("450ms", preferred.getString("timeout"))
         assertFalse(preferred.optBoolean("disable_cache"))
-        assertEquals("respond", dnsRules.getJSONObject(1).getString("action"))
+        assertYoutubeDnsGuard(config)
+        assertEquals("respond", dnsRules.getJSONObject(2).getString("action"))
         val protected = matches[1]
         assertEquals("youtube-egress-dns", protected.getString("server"))
         assertEquals("1500ms", protected.getString("timeout"))
@@ -640,11 +694,13 @@ class VpnConfigFactoryTest {
     }
 
     @Test
-    fun knownEmptyAttributeMatchCannotCreateAnUnconditionalVpnRule() {
-        val config = JSONObject(VpnConfigFactory.build(profile(), AdvancedSettings(
-            alwaysOnDomains = listOf("geosite:sample@missing"),
-        ), geosite))
-        assertFalse(rules(config).any { it.optString("outbound") == "proxy" })
+    fun knownEmptyAttributeMatchCannotSilentlyRemoveAlwaysVpnProtection() {
+        assertThrows(IllegalArgumentException::class.java) {
+            VpnConfigFactory.build(profile(), AdvancedSettings(
+                alwaysOnDomains = listOf("domain:already-protected.example", "geosite:sample@missing"),
+                bypassDomains = listOf("domain:example.org"),
+            ), geosite)
+        }
         assertThrows(IllegalArgumentException::class.java) {
             VpnConfigFactory.build(profile(), AdvancedSettings(alwaysOnDomains = listOf("geosite:unknown")), geosite)
         }
@@ -815,7 +871,9 @@ class VpnConfigFactoryTest {
         assertFalse(youtubeRoutes.getValue("tcp").has("udp_timeout"))
         assertFalse(rules(config).any { it.optString("action") == "resolve" })
         val dnsRules = config.getJSONObject("dns").getJSONArray("rules")
-        val dns = (0 until dnsRules.length()).map(dnsRules::getJSONObject).filter { it.toString().contains("googlevideo.com") }
+        assertYoutubeDnsGuard(config)
+        val dns = (0 until dnsRules.length()).map(dnsRules::getJSONObject)
+            .filter { it.has("server") && it.toString().contains("googlevideo.com") }
         assertEquals("youtube-node-dns", dns.first().getString("server"))
         assertEquals("450ms", dns.first().getString("timeout"))
         assertFalse(dns.first().optBoolean("disable_cache"))
@@ -832,6 +890,21 @@ class VpnConfigFactoryTest {
         assertEquals("youtube-ru", doh.getString("detour"))
         assertTrue(doh.getBoolean("dynamic_detour"))
         assertEquals("dns.google", doh.getJSONObject("tls").getString("server_name"))
+    }
+
+    private fun assertProtectedDnsRoutes(config: JSONObject) {
+        val dns = config.getJSONObject("dns")
+        val servers = dns.getJSONArray("servers")
+        val byTag = (0 until servers.length()).map(servers::getJSONObject).associateBy { it.getString("tag") }
+        assertEquals(servers.length(), byTag.size)
+        assertEquals("noki-node-dns", dns.getString("final"))
+        assertEquals(dns.getString("final"), config.getJSONObject("route").getJSONObject("default_domain_resolver").getString("server"))
+        // A missing DNS tag can fall through to a later, overlapping DIRECT rule.
+        val rules = dns.getJSONArray("rules")
+        val targets = (0 until rules.length()).map(rules::getJSONObject).filter { it.has("server") }
+        for (target in targets) assertTrue(target.toString(), byTag.containsKey(target.getString("server")))
+        assertEquals("proxy", byTag.getValue("noki-node-dns").getString("detour"))
+        assertEquals(listOf("bootstrap"), byTag.filterValues { it.getString("type") == "local" }.keys.toList())
     }
 
     private fun assertYoutubeTransport(config: JSONObject) {

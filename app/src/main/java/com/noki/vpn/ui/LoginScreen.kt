@@ -33,7 +33,7 @@ fun LoginScreen(
     if (state.authStep != AuthStep.EMAIL_LOGIN) {
         val authBackdrop = LocalNokiBackdrop.current
         val temporaryVpnConnected = state.vpnRuntimeMode == VpnRuntimeMode.AUTH_TEMP &&
-            state.connectionState == VpnConnectionState.CONNECTED
+            state.isVpnConnected
         val temporaryVpnConnecting = state.vpnRuntimeMode == VpnRuntimeMode.AUTH_TEMP &&
             state.connectionState == VpnConnectionState.CONNECTING
         WelcomeLoginScreen(

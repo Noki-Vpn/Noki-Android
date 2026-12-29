@@ -1,6 +1,17 @@
 package com.noki.vpn.data
 
 object RuntimeProfilePolicy {
+    private const val IPV6_CAPABILITY_TTL_MILLIS = 5 * 60_000L
+
+    internal fun hasFreshIpv6Capability(profile: VlessProfile, now: Long = System.currentTimeMillis()): Boolean =
+        profile.ipv6CapabilityCheckedAtMillis > 0L &&
+            now - profile.ipv6CapabilityCheckedAtMillis in 0L until IPV6_CAPABILITY_TTL_MILLIS
+
+    // Offline fallback may retain credentials but not an unverified IPv6 exit capability.
+    internal fun withSafeCachedCapability(settings: StoredSettings): StoredSettings =
+        if (hasFreshIpv6Capability(settings.profile)) settings
+        else settings.copy(profile = settings.profile.copy(ipv6EgressAvailable = false))
+
     fun normalizeRouteModes(settings: AdvancedSettings): AdvancedSettings =
         if (settings.ruRelayEnabled && settings.multiHop.enabled) {
             settings.copy(multiHop = settings.multiHop.copy(enabled = false), gamingModeEnabled = false)
@@ -93,6 +104,7 @@ object RuntimeProfilePolicy {
             nokinvToken = "",
             nokinvCredentialGeneration = 0,
             ipv6EgressAvailable = false,
+            ipv6CapabilityCheckedAtMillis = 0L,
             serverName = "",
             requestHost = "",
             path = "",
@@ -105,6 +117,7 @@ object RuntimeProfilePolicy {
     }
 
     fun isCachedProfileUsable(settings: StoredSettings): Boolean {
+        if (settings.isAuthenticated && settings.userProfile.freeTrafficLimitReached) return false
         if (settings.advancedSettings.ruRelayEnabled) return false
         if (settings.advancedSettings.multiHop.enabled && !settings.profile.entryRoute) return false
         if (settings.profile.entryRoute &&
@@ -124,6 +137,7 @@ object RuntimeProfilePolicy {
             nokinvToken = "",
             nokinvCredentialGeneration = 0,
             ipv6EgressAvailable = false,
+            ipv6CapabilityCheckedAtMillis = 0L,
             serverName = "",
             requestHost = "",
             path = "",

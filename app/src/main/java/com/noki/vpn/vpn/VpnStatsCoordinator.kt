@@ -19,6 +19,8 @@ internal class VpnStatsCoordinator(
 ) {
     private var owner: RuntimeOwner? = null
     private var latencyJob: Job? = null
+    // Core owners change on recovery and settings reload, while the capture session survives.
+    private var lastCountedTunnel: TunHandle? = null
     private val tracker = VpnRuntimeStatsTracker(
         currentDate = LocalDate::now,
         elapsedRealtime = SystemClock::elapsedRealtime,
@@ -29,20 +31,27 @@ internal class VpnStatsCoordinator(
         onScheduledFlush = { flush(finalFlush = false) },
     )
 
-    fun start(settings: StoredSettings, runtimeOwner: RuntimeOwner) {
+    fun start(settings: StoredSettings, runtimeOwner: RuntimeOwner, tunnel: TunHandle) {
         latencyJob?.cancel()
         latencyJob = null
         owner = runtimeOwner
         val date = tracker.start(runtimeOwner, settings.userProfile.selectedServerCode)
-        repository.recordDailyStatsSessionStart(date)
+        if (tunnel !== lastCountedTunnel) {
+            repository.recordDailyStatsSessionStart(date)
+            lastCountedTunnel = tunnel
+        }
     }
 
     fun acceptsStop(runtimeOwner: RuntimeOwner?): Boolean = runtimeOwner == null || owner == runtimeOwner
 
     fun stop(runtimeOwner: RuntimeOwner?) {
         if (!acceptsStop(runtimeOwner)) return
-        flush(finalFlush = true)
-        reset()
+        try {
+            flush(finalFlush = true)
+        } catch (error: Exception) {
+            // Failure to persist optional accounting must not prevent service/TUN cleanup.
+            SafeLog.w("VpnStatsCoordinator", "Failed to flush VPN statistics", error)
+        } finally { reset() }
     }
 
     fun reset() {

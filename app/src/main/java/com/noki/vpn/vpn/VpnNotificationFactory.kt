@@ -6,8 +6,10 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import androidx.core.app.NotificationCompat
+import com.noki.vpn.AppErrorMapper
 import com.noki.vpn.MainActivity
 import com.noki.vpn.R
+import com.noki.vpn.data.AppLanguage
 import com.noki.vpn.data.DeviceTrafficMonitor
 import java.util.Locale
 
@@ -16,6 +18,26 @@ internal class VpnNotificationFactory(
     private val notificationId: Int,
 ) {
     private val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    @Volatile var language = AppLanguage.fromLocale(Locale.getDefault())
+
+    // A null value means no traffic-blocking claim is needed for this status.
+    fun createStatus(reason: String, trafficBlocked: Boolean? = null, retrying: Boolean = false): Notification {
+        val language = this.language
+        val russian = language == AppLanguage.RU
+        val title = AppErrorMapper.localizeConnectionReason(language, reason, failed = true)
+        val text = when {
+            trafficBlocked == false -> if (russian) "VPN не подключён. Не удалось подтвердить блокировку трафика."
+                else "VPN is disconnected. Traffic blocking could not be verified."
+            trafficBlocked == true && retrying -> if (russian) "Трафик VPN заблокирован. Восстанавливаем подключение."
+                else "VPN traffic is blocked. Reconnecting…"
+            trafficBlocked == true -> if (russian) "Трафик заблокирован. Подключитесь снова или отключите VPN."
+                else "Traffic is blocked. Reconnect or turn off the VPN."
+            retrying -> if (russian) "VPN не подключён. Noki пробует подключиться снова."
+                else "VPN is disconnected. Noki is trying to reconnect."
+            else -> AppErrorMapper.readableVpnError(language, reason)
+        }
+        return create(title, text, showActions = true)
+    }
 
     fun createActive(serverLabel: String): Notification {
         val traffic = DeviceTrafficMonitor.snapshot.value
@@ -56,7 +78,7 @@ internal class VpnNotificationFactory(
         if (showActions) {
             builder.addAction(
                 android.R.drawable.ic_menu_close_clear_cancel,
-                VpnNotificationContract.DISCONNECT_LABEL,
+                if (language == AppLanguage.RU) VpnNotificationContract.DISCONNECT_LABEL else "Disconnect",
                 PendingIntent.getService(
                     context,
                     1,
@@ -66,7 +88,7 @@ internal class VpnNotificationFactory(
             )
             builder.addAction(
                 android.R.drawable.ic_popup_sync,
-                VpnNotificationContract.RESTART_LABEL,
+                if (language == AppLanguage.RU) VpnNotificationContract.RESTART_LABEL else "Restart",
                 PendingIntent.getForegroundService(
                     context,
                     2,

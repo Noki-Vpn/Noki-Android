@@ -43,7 +43,11 @@ internal object ConnectionStateReducer {
         dailyStats: List<DailyStats>,
         endpointRating: String,
         latencyMs: Int? = null,
+        isSnapshot: Boolean = false,
+        tunPresent: Boolean = state == VpnConnectionState.CONNECTED,
+        blockingTunnel: Boolean = false,
     ): Transition {
+        val runtimeState = current.copy(tunPresent = tunPresent, blockingTunnel = tunPresent && blockingTunnel)
         val language = current.personalizationSettings.language
         val rawReason = reason.raw
         if (
@@ -52,26 +56,21 @@ internal object ConnectionStateReducer {
             rawReason.isBlank()
         ) {
             return Transition.Normal(
-                state = current.copy(dailyStats = dailyStats, connectionLatencyMs = null),
-                runtimeAction = RuntimeAction.Clear,
+                state = runtimeState.copy(dailyStats = dailyStats, connectionLatencyMs = null),
+                runtimeAction = if (tunPresent) RuntimeAction.None else RuntimeAction.Clear,
                 logAction = null,
             )
         }
         if (state == VpnConnectionState.FAILED && reason is ConnectionReason.TrafficLimit) {
             return Transition.TrafficLimit(
-                current.copy(
-                    connectionState = VpnConnectionState.FAILED,
-                    connectionLatencyMs = null,
-                    connectedAtMillis = null,
-                    connectionReason = tr(language, "Бесплатный трафик закончился", "Free traffic limit reached"),
-                    inlineMessage = null,
+                VpnStartStateReducer.freeTrafficLimitState(runtimeState).copy(
                     userProfile = current.userProfile.copy(subscriptionStatus = "limited"),
                 ),
             )
         }
         if (state == VpnConnectionState.FAILED && AppErrorMapper.isDeviceLimitReason(rawReason)) {
             return Transition.DeviceLimit(
-                current.copy(
+                runtimeState.copy(
                     connectionState = VpnConnectionState.FAILED,
                     connectionLatencyMs = null,
                     connectedAtMillis = null,
@@ -82,7 +81,7 @@ internal object ConnectionStateReducer {
         }
         if (state == VpnConnectionState.FAILED && reason is ConnectionReason.EmptySelectedApps) {
             return Transition.EmptySelectedApps(
-                current.copy(
+                runtimeState.copy(
                     connectionState = VpnConnectionState.FAILED,
                     connectionLatencyMs = null,
                     connectedAtMillis = null,
@@ -101,12 +100,12 @@ internal object ConnectionStateReducer {
             VpnConnectionState.FAILED -> null
         }
         val updateRequired = rawReason == "client_update_required"
-        val nextState = current.copy(
+        val nextState = runtimeState.copy(
             connectionState = state,
             connectionLatencyMs = latencyMs?.takeIf { state == VpnConnectionState.CONNECTED && it > 0 },
             connectedAtMillis = nextConnectedAtMillis,
             connectionReason = if (state == VpnConnectionState.DISCONNECTED || updateRequired) "" else {
-                AppErrorMapper.localizeConnectionReason(language, rawReason)
+                AppErrorMapper.localizeConnectionReason(language, rawReason, failed = state == VpnConnectionState.FAILED)
             },
             inlineMessage = if (updateRequired) null else inlineMessage(language, state, rawReason),
             androidUpdate = if (updateRequired) current.androidUpdate.copy(isRequired = true) else current.androidUpdate,
@@ -114,8 +113,10 @@ internal object ConnectionStateReducer {
         )
         return Transition.Normal(
             state = nextState,
-            runtimeAction = runtimeAction(state),
-            logAction = logAction(state, rawReason, endpointRating),
+            runtimeAction = if (tunPresent) RuntimeAction.None else runtimeAction(state),
+            logAction = if (!isSnapshot && state != current.connectionState) {
+                logAction(state, rawReason, endpointRating)
+            } else null,
         )
     }
 

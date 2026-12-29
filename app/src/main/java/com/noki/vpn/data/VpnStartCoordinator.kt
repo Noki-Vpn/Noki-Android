@@ -18,6 +18,8 @@ class VpnStartCoordinator internal constructor(
         repository: VpnSessionStore,
         backendApi: VpnSessionApi = BackendApiClient(),
         startupTcpPrecheckTimeoutMs: Int,
+        recoveryNetwork: (() -> android.net.Network)? = null,
+        recoveryNetworkKind: EndpointRankingPolicy.NetworkKind? = null,
         onDiagnostic: (String) -> Unit = {},
     ) : this(
         sessionPreparer = VpnSessionPreparer { token, settings, knownDevices, sessionSelection ->
@@ -26,6 +28,8 @@ class VpnStartCoordinator internal constructor(
                 repository = repository,
                 backendApi = backendApi,
                 startupTcpPrecheckTimeoutMs = startupTcpPrecheckTimeoutMs,
+                recoveryNetwork = recoveryNetwork,
+                recoveryNetworkKind = recoveryNetworkKind,
                 onDiagnostic = onDiagnostic,
             ).prepare(
                 token = token,
@@ -124,8 +128,24 @@ class VpnStartCoordinator internal constructor(
         val pending = synchronized(preparedLock) { preparing?.takeIf { it.key == key && isFresh(it.startedAt) } }
         if (pending != null) {
             onDiagnostic("stage=prepared_cache; wait=in_flight")
-            try { pending.result.await() } catch (_: CancellationException) {
+            try {
+                // Speculation must leave the real start time to acquire a fresh grant.
+                if (kotlinx.coroutines.withTimeoutOrNull(250L) { pending.result.await() } == null) {
+                    // This producer may finish after the real start. Do not cache its older grant.
+                    synchronized(preparedLock) {
+                        if (preparing === pending) preparing = null
+                        if (prepared?.let { it.key == key && it.startedAt == pending.startedAt } == true) prepared = null
+                    }
+                    return null
+                }
+            } catch (_: CancellationException) {
                 currentCoroutineContext().ensureActive()
+                return null
+            } catch (_: Exception) {
+                // A failed or superseded speculative grant must not prevent a
+                // real start on the currently available network.
+                currentCoroutineContext().ensureActive()
+                return null
             }
             if (networkSignature() != key.network) return null
         }
@@ -133,6 +153,7 @@ class VpnStartCoordinator internal constructor(
             prepared?.takeIf { it.key == key && isFresh(it.startedAt) }
                 ?.also { prepared = null }
         } ?: return null
+        if (networkSignature() != key.network) return null
         onDiagnostic("stage=prepared_cache; hit=true; age_ms=${nowMillis() - hit.startedAt}")
         return hit.result.copy(settings = settings.copy(
             profile = hit.result.settings.profile,

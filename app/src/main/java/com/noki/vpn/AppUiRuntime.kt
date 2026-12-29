@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.SavedStateHandle
 import com.noki.vpn.data.AuthTokenRefresher
 import com.noki.vpn.data.AuthRefreshRejectedException
@@ -17,6 +18,7 @@ import com.noki.vpn.data.ClientLatencySampler
 import com.noki.vpn.data.PendingLogoutRevocationWorker
 import com.noki.vpn.data.RuntimeProfilePolicy
 import com.noki.vpn.data.SettingsRepository
+import com.noki.vpn.data.SettingsUnavailableException
 import com.noki.vpn.data.VpnConnectionState
 import com.noki.vpn.vpn.AppVpnService
 import com.noki.vpn.vpn.PendingRuWireGuardRevokeWorker
@@ -28,6 +30,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.combine
 
 internal class AppUiRuntime(
     val application: Application,
@@ -48,14 +51,17 @@ internal class AppUiRuntime(
     internal val authTokenRefresher = AuthTokenRefresher(
         store = repository,
         api = backendApi,
-        onRefreshFailure = { error ->
-            recordAppLog(
-                category = "auth",
-                level = "error",
-                message = "token_refresh_fail",
-                details = error.message,
-                errorType = AppErrorMapper.readableErrorType(error),
-            )
+        captureFailureLogger = {
+            val generation = repository.appLogGeneration()
+            fun(error: Throwable) {
+                repository.recordAppLog(
+                    category = "auth",
+                    level = "error",
+                    message = "token_refresh_fail",
+                    errorType = AppErrorMapper.readableErrorType(error),
+                    expectedGeneration = generation,
+                )
+            }
         },
         onRevocationPending = {
             PendingLogoutRevocationWorker.enqueue(application)
@@ -115,6 +121,7 @@ internal class AppUiRuntime(
         androidUpdateLoader = androidUpdateCoordinator,
         profileAvatarLoader = profileAvatarCoordinator,
         ruCatalogLoader = { token, device, key -> backendApi.ruRelayCatalog(token, device, key) },
+        networkSignature = { try { clientLatencySampler.networkSignature() } catch (_: SecurityException) { null } },
     )
 
     internal var backendDeviceKey: String = ""
@@ -154,6 +161,7 @@ internal class AppUiRuntime(
     internal val backendRefreshRequestTracker = BackendSyncRequestTracker()
     internal var lastServerStatsRefreshElapsedMs: Long = 0L
     internal var clientLatencyByTarget: Map<String, Int> = emptyMap()
+    internal var lastVpnPublicationRevision = -1L
 
     internal var _uiState by mutableStateOf(
         SettingsPreparedStatePolicy.withPreparedSettingsState(AppUiState()),
@@ -287,14 +295,21 @@ internal class AppUiRuntime(
         },
     )
 
+    private var initializationJob: Job? = null
+    private var androidUpdateObserverJob: Job? = null
+
     init {
-        scope.launch {
+        initialize()
+    }
+
+    internal fun initialize() {
+        if (initializationJob?.isActive == true || (uiState.isReady && !uiState.settingsUnavailable)) return
+        uiState = uiState.copy(settingsUnavailable = false)
+        initializationJob = scope.launch {
+            try {
             val hasPendingLogoutRevocation = withContext(Dispatchers.IO) {
-                try {
-                    repository.loadPendingLogoutRevocations().isNotEmpty()
-                } catch (_: Exception) {
-                    false
-                }
+                // The worker distinguishes unavailable keys from corrupt data.
+                repository.hasPendingLogoutRevocations()
             }
             if (hasPendingLogoutRevocation) {
                 try {
@@ -334,7 +349,7 @@ internal class AppUiRuntime(
             backendDeviceAccessRole = prepared.backendDeviceAccessRole.ifBlank { "owner" }
             val interruptedTelegramPurpose = telegramAuthPurposeState.interruptedPurpose
 
-            uiState = AppUiState(
+            uiState = withVpnSnapshot(AppUiState(
                 installOnboardingStep = installOnboardingStep,
                 isReady = true,
                 screenStack = listOf(AppDestination.SPLASH),
@@ -357,11 +372,6 @@ internal class AppUiRuntime(
                         purpose,
                     )
                 } ?: TelegramLoginState.Idle,
-                connectionState = liveVpnRuntimeState.state,
-                vpnRuntimeMode = liveVpnRuntimeState.runtimeMode,
-                connectedAtMillis = liveVpnRuntimeState.connectedAtMillis,
-                connectionLatencyMs = liveVpnRuntimeState.latencyMs,
-                nokiNvCarrier = liveVpnRuntimeState.nokiNvCarrier,
                 plans = BootstrapStateMapper.initialPlans(),
                 devices = BootstrapStateMapper.initialDevices(),
                 appNotificationHistory = notificationHistoryState.notifications,
@@ -371,25 +381,12 @@ internal class AppUiRuntime(
                 dailyStats = dailyStats,
                 currentDeviceAccessRole = backendDeviceAccessRole,
                 isAndroidUpdateAvailable = repository.isAndroidUpdateAvailable(),
-            )
+            ))
 
             if (backendDeviceKey != prepared.backendDeviceKey) {
                 repository.updateSettings { latest -> latest.copy(backendDeviceKey = backendDeviceKey) }
             }
 
-            if (uiState.isAuthenticated) {
-                authSessionCoordinator.attempt()?.let { startupAttempt ->
-                    try {
-                        authSessionCoordinator.retryAfterUnauthorized(startupAttempt)
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: AuthRefreshRejectedException) {
-                        logout()
-                    } catch (_: Throwable) {
-                        // Keep the encrypted session. Normal authenticated calls retry refresh later.
-                    }
-                }
-            }
             val firstScreenStack = when {
                 uiState.isAuthenticated && interruptedTelegramPurpose == TelegramAuthPurpose.LINK ->
                     listOf(AppDestination.HOME, AppDestination.SECURITY)
@@ -397,36 +394,68 @@ internal class AppUiRuntime(
                 else -> listOf(AppDestination.LOGIN)
             }
 
-            withContext(Dispatchers.IO) { androidUpdateCoordinator.clearSameOrOlderCachedApks() }
-            val download = androidUpdateCoordinator.observeDownloads().first()
-            uiState = uiState.copy(
-                screenStack = firstScreenStack,
-                androidUpdate = uiState.androidUpdate.copy(
-                    isDownloading = download != null && !download.state.isFinished,
-                    isReadyToInstall = androidUpdateCoordinator.readyFile(download, uiState.androidUpdate.update) != null,
-                ),
-            )
+            // Make the local UI available before doing network-dependent authentication work.
+            uiState = uiState.copy(screenStack = firstScreenStack)
+            resumePendingVpnPermission()
 
-            scope.launch {
-                androidUpdateCoordinator.observeDownloads().collect { work ->
-                    if (!uiState.isReady) return@collect
-                    advanceAndroidUpdateRevision()
-                    uiState = uiState.copy(androidUpdate = uiState.androidUpdate.copy(
+            withContext(Dispatchers.IO) { androidUpdateCoordinator.clearSameOrOlderCachedApks() }
+            androidUpdateObserverJob?.cancel()
+            androidUpdateObserverJob = scope.launch {
+                combine(androidUpdateCoordinator.observeDownloads(), snapshotFlow { uiState.androidUpdate.update }) { items, offer ->
+                    offer to androidUpdateCoordinator.matchingDownload(items, offer)
+                }.collect { (offer, work) ->
+                    if (!uiState.isReady || uiState.androidUpdate.update != offer) return@collect
+                    val next = uiState.androidUpdate.copy(
                         isDownloading = work != null && !work.state.isFinished,
-                        isReadyToInstall = androidUpdateCoordinator.readyFile(work, uiState.androidUpdate.update) != null,
+                        isReadyToInstall = androidUpdateCoordinator.readyFile(work, offer) != null,
                         error = if (work?.state == androidx.work.WorkInfo.State.FAILED) {
                             work.outputData.getString("error")
                         } else uiState.androidUpdate.error,
-                    ))
+                    )
+                    if (next != uiState.androidUpdate) {
+                        advanceAndroidUpdateRevision()
+                        uiState = uiState.copy(androidUpdate = next)
+                    }
                 }
             }
 
             if (uiState.isAuthenticated && authSessionCoordinator.attempt() != null) {
+                authSessionCoordinator.attempt()?.let { attempt ->
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) { authSessionCoordinator.refreshExpiring(attempt) }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: AuthRefreshRejectedException) {
+                            if (authSessionCoordinator.isCurrent(attempt)) logout()
+                        } catch (_: SettingsUnavailableException) {
+                            if (authSessionCoordinator.isCurrent(attempt)) showSettingsUnavailable()
+                        } catch (_: Exception) {
+                            // Offline start is allowed; authenticated calls retry refresh if needed.
+                        }
+                    }
+                }
                 startAppNotificationPolling()
                 syncFcmTokenIfAvailable()
                 launchBackendRefresh(BackendRefreshTrigger.Initial)
             }
+            } catch (_: SettingsUnavailableException) {
+                showSettingsUnavailable()
+            }
         }
+    }
+
+    internal fun showSettingsUnavailable() {
+        pendingVpnStartModeState.clear()
+        cancelBackendRefresh()
+        appNotificationPollJob?.cancel()
+        appNotificationPollJob = null
+        uiState = withVpnSnapshot(uiState.copy(
+            settingsUnavailable = true,
+            isReady = false,
+            isAuthenticated = false,
+            screenStack = listOf(AppDestination.SPLASH),
+        ))
     }
 
     companion object {

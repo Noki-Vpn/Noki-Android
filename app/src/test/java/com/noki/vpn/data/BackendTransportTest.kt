@@ -489,6 +489,28 @@ class BackendTransportTest {
     }
 
     @Test
+    fun `stream cancellation waits for the writer before releasing its file`() = runBlocking {
+        val transport = BackendTransport(responseClient("data".toResponseBody()), "https://api.example.com/v1")
+        val request = Request.Builder().url("https://api.example.com/v1/file").build()
+        val writing = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val job = launch(Dispatchers.Unconfined) {
+            transport.stream(request) {
+                writing.countDown()
+                check(release.await(10, TimeUnit.SECONDS))
+            }
+        }
+        try {
+            assertTrue(writing.await(10, TimeUnit.SECONDS))
+            job.cancel()
+            assertFalse("caller must not clean up while the sink is active", job.isCompleted)
+        } finally {
+            release.countDown()
+            job.cancelAndJoin()
+        }
+    }
+
+    @Test
     fun `cancelling coroutine cancels active okhttp call`() = runBlocking {
         val requestStarted = CountDownLatch(1)
         val callCancelled = CountDownLatch(1)

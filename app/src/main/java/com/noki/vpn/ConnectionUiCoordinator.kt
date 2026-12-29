@@ -39,6 +39,9 @@ internal class ConnectionUiCoordinator {
         dailyStats: List<DailyStats>,
         endpointRating: String,
         latencyMs: Int? = null,
+        isSnapshot: Boolean = false,
+        tunPresent: Boolean = state == VpnConnectionState.CONNECTED,
+        blockingTunnel: Boolean = false,
     ): ConnectionStateReducer.Transition = ConnectionStateReducer.reduce(
         current = current,
         state = state,
@@ -48,5 +51,8 @@ internal class ConnectionUiCoordinator {
         dailyStats = dailyStats,
         endpointRating = endpointRating,
         latencyMs = latencyMs,
+        isSnapshot = isSnapshot,
+        tunPresent = tunPresent,
+        blockingTunnel = blockingTunnel,
     )
 }

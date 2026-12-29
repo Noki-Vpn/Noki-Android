@@ -2,7 +2,19 @@ package com.noki.vpn.data
 
 import java.util.Locale
 
+internal class PinnedServerUnavailableException : IllegalStateException(CODE) {
+    companion object { const val CODE = "pinned_server_unavailable" }
+}
+
 object EndpointRankingPolicy {
+    // Only the complete, freshly fetched catalog can invalidate an explicit pin.
+    // A failed probe, an excluded retry or a stale offline snapshot cannot do so.
+    internal fun requirePinnedServer(profile: UserProfile, available: (String) -> Boolean) {
+        if (profile.serverSelectionMode == ServerSelectionMode.SERVER && !available(profile.selectedNodeId)) {
+            throw PinnedServerUnavailableException()
+        }
+    }
+
     /** Rank each physical server once, before selecting its transport endpoints. */
     fun rankServers(
         servers: List<VpnServer>,
@@ -31,19 +43,27 @@ object EndpointRankingPolicy {
         random: () -> Double = { kotlin.random.Random.nextDouble() },
     ): List<T> {
         val remaining = nodes.distinctBy(id).filter { selectionWeight(it) > 0 }.toMutableList()
+        // Backend weight is 1000 × squared bottleneck headroom. Unknown load cannot prove saturation.
+        val measured = remaining.associateWith { node ->
+            val at = metricsAt(node)?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull() }
+            if (at != null && nowMillis - at in -5_000L..45_000L) selectionWeight(node) else null
+        }
+        fun rtt(node: T): Int? = latencyMs(node)?.takeIf { it > 0 }
         return buildList {
             while (remaining.isNotEmpty()) {
-                val fastest = remaining.mapNotNull(latencyMs).minOrNull()
-                val pool = if (fastest == null) remaining.toList() else remaining.filter {
-                    latencyMs(it)?.let { ping -> ping <= fastest + maxOf(20, fastest / 4) } == true
+                val fastest = remaining.mapNotNull(::rtt).minOrNull()
+                val near = if (fastest == null) remaining else remaining.filter {
+                    (rtt(it) ?: Int.MAX_VALUE) <= fastest + maxOf(20, fastest / 4)
                 }
-                val weights = pool.map { server ->
-                    val metricsTime = metricsAt(server)?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull() }
-                    // Unknown/stale telemetry is neutral, never an invented empty server.
-                    if (metricsTime != null && nowMillis - metricsTime in 0..120_000L) {
-                        selectionWeight(server).toDouble().coerceAtLeast(1.0)
-                    } else 1.0
-                }
+                // Prefer a comparable route with >=20% reserve when all nearby nodes have <=10%.
+                // Keep distant or unmeasured paths for failover, and respect pinned scope.
+                val pool = if (fastest != null && near.all { (measured[it] ?: Int.MAX_VALUE) <= 10 }) {
+                    remaining.filter {
+                        (measured[it] ?: 0) >= 40 &&
+                            (rtt(it) ?: Int.MAX_VALUE) <= fastest + maxOf(45, fastest / 2)
+                    }.ifEmpty { near }
+                } else near
+                val weights = pool.map { (measured[it] ?: 1).toDouble() }
                 var ticket = random().coerceIn(0.0, 0.999999999) * weights.sum()
                 var chosen = pool.last()
                 for (index in pool.indices) {

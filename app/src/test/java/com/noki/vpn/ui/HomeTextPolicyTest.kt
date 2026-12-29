@@ -294,11 +294,12 @@ class HomeTextPolicyTest {
         )
         assertEquals(
             HomeMetricsSnapshot(download = "2.5", upload = "1", latency = "39", sessionBytes = 1_048_576L),
-            currentMetrics(state.copy(connectionState = VpnConnectionState.CONNECTED, connectionLatencyMs = 87), traffic),
+            currentMetrics(state.copy(connectionState = VpnConnectionState.CONNECTED, tunPresent = true, connectionLatencyMs = 87), traffic),
         )
         for (mode in ServerSelectionMode.entries) {
             val connected = state.copy(
                 connectionState = VpnConnectionState.CONNECTED,
+                tunPresent = true,
                 connectionLatencyMs = 87,
                 userProfile = state.userProfile.copy(serverSelectionMode = mode, selectedNodeId = node.id),
             )

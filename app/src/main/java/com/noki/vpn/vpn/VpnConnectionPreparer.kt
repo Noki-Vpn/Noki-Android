@@ -72,7 +72,8 @@ internal class VpnConnectionPreparer(
             localSettings.endpointOptions.any { it.proxyType == "nokinv" }
         val automaticNode = localSettings.userProfile.serverSelectionMode != com.noki.vpn.data.ServerSelectionMode.SERVER
         if (!strategy.forceRefreshSession && !prepareAutoCandidates && !automaticNode &&
-            RuntimeProfilePolicy.isCachedProfileUsable(localSettings)) {
+            RuntimeProfilePolicy.isCachedProfileUsable(localSettings) &&
+            RuntimeProfilePolicy.hasFreshIpv6Capability(localSettings.profile)) {
             return Outcome.Success(
                 PreparedVpnSession(
                     preparationBaseline = localSettings,
@@ -138,7 +139,7 @@ internal class VpnConnectionPreparer(
                 onCachedFallback(decision.error)
                 PreparedVpnSession(
                     preparationBaseline = localSettings,
-                    candidateSettings = localSettings,
+                    candidateSettings = RuntimeProfilePolicy.withSafeCachedCapability(localSettings),
                     selectedNetworkKind = currentNetworkKind(),
                     pendingWarmupSession = null,
                 )

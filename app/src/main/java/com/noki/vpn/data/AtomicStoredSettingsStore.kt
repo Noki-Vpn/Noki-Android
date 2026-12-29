@@ -22,6 +22,9 @@ internal interface AtomicStoredSettingsStore {
 internal interface AtomicAuthSettingsStore : AtomicStoredSettingsStore {
     fun clearAuthAndStageRefreshToken(): StoredSettings
 
+    /** Must be durably saved before starting the rotating network request. */
+    fun stageRefreshRequest(expectedSession: StoredSettings, requestId: String): Pair<StoredSettings, Boolean>
+
     fun commitRefreshedAuth(
         expectedSession: StoredSettings,
         tokens: BackendAuthTokens,

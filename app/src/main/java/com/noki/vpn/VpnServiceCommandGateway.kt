@@ -7,6 +7,7 @@ internal interface VpnServiceCommandGateway {
     fun start()
     fun startTemporary()
     fun stop()
+    fun trafficLimitReached(accountId: String)
     fun stopAndRevokeTemporary()
     fun restart()
     fun applyRuntimeSettings()
@@ -25,6 +26,10 @@ internal class AndroidVpnServiceCommandGateway(
 
     override fun stop() {
         context.startService(AppVpnService.stopIntent(context))
+    }
+
+    override fun trafficLimitReached(accountId: String) {
+        context.startService(AppVpnService.trafficLimitIntent(context, accountId))
     }
 
     override fun stopAndRevokeTemporary() {

@@ -19,6 +19,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -375,6 +376,28 @@ class VpnConnectionPreparerTest {
         assertEquals(requested, observed)
     }
 
+    @Test
+    fun `expired manual profile is refreshed and offline fallback cannot enable stale ipv6`() = runBlocking {
+        val baseline = cachedSettings()
+        val stale = baseline.copy(backendAccessToken = "token", isAuthenticated = true,
+            profile = baseline.profile.copy(ipv6EgressAvailable = true, ipv6CapabilityCheckedAtMillis = 1L))
+        var requests = 0
+        val preparer = VpnConnectionPreparer(
+            store = PreparerStore(stale),
+            currentNetworkKind = { EndpointRankingPolicy.NetworkKind.WIFI },
+            resolveStart = { _, _, _, _ ->
+                requests++
+                VpnStartCoordinator.StartDecision.CachedFallback(BackendException("offline", 503))
+            },
+            refreshAccessToken = { error("must not refresh") },
+        )
+        val result = preparer.prepare(VpnPreparationStrategy.CachedFirst) as VpnConnectionPreparer.Outcome.Success
+        assertEquals(1, requests)
+        assertFalse(result.session.candidateSettings.profile.ipv6EgressAvailable)
+        assertEquals(stale.profile.uuid, result.session.candidateSettings.profile.uuid)
+        assertEquals(stale, result.session.preparationBaseline)
+    }
+
     private fun cachedSettings(): StoredSettings {
         val baseline = DefaultStoredSettingsFactory.create()
         val endpoint = VpnEndpointOption(code = "lv-1", locationCode = "lv", security = "reality",
@@ -392,6 +415,7 @@ class VpnConnectionPreparerTest {
                 publicKey = "public-key",
                 shortId = "abcd",
                 path = "/noki",
+                ipv6CapabilityCheckedAtMillis = System.currentTimeMillis(),
             ),
             endpointOptions = listOf(endpoint),
         )

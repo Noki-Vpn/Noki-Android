@@ -3,15 +3,26 @@ package com.noki.vpn.data
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
+import java.security.MessageDigest
 import java.time.Instant
 
 internal data class StoredAppNotificationHistory(
     val notifications: List<BackendAppNotification> = emptyList(),
     val hasUnread: Boolean = false,
+    val deletedIds: List<String> = emptyList(),
 )
 
 internal object AppNotificationHistoryStore {
     const val MAX_ENTRIES = 50
+    private const val MAX_DELETED = 200
+
+    fun ownerKey(userId: String?, deviceId: String?): String? {
+        val account = userId?.trim()?.takeIf(String::isNotBlank) ?: return null
+        val device = deviceId?.trim()?.takeIf(String::isNotBlank) ?: return null
+        return MessageDigest.getInstance("SHA-256")
+            .digest("$account\u0000$device".toByteArray(Charsets.UTF_8))
+            .joinToString("") { byte -> (byte.toInt() and 0xff).toString(16).padStart(2, '0') }
+    }
 
     fun canPersistForSession(
         isAuthenticated: Boolean,
@@ -29,14 +40,18 @@ internal object AppNotificationHistoryStore {
     ): StoredAppNotificationHistory {
         val normalized = normalize(notification)
             ?: return current.copy(notifications = prune(current.notifications))
+        if (isDeleted(current, normalized.id)) return current
         val isNewNotification = current.notifications.none { it.id == normalized.id }
-        return StoredAppNotificationHistory(
+        return current.copy(
             notifications = prune(
                 current.notifications.filterNot { it.id == normalized.id } + normalized,
             ),
             hasUnread = current.hasUnread || isNewNotification,
         )
     }
+
+    fun isDeleted(current: StoredAppNotificationHistory, id: String): Boolean =
+        id.trim().take(128) in current.deletedIds
 
     fun markRead(current: StoredAppNotificationHistory): StoredAppNotificationHistory =
         current.copy(
@@ -51,9 +66,12 @@ internal object AppNotificationHistoryStore {
         val cleanId = notificationId.trim()
         if (cleanId.isBlank()) return current.copy(notifications = prune(current.notifications))
         val remaining = prune(current.notifications.filterNot { it.id == cleanId })
+        // A daily campaign deliberately reuses its history ID for a new server claim.
+        val deleted = current.notifications.any { it.id == cleanId && it.campaignId == null }
         return current.copy(
             notifications = remaining,
             hasUnread = current.hasUnread && remaining.isNotEmpty(),
+            deletedIds = if (deleted) (current.deletedIds + cleanId).takeLast(MAX_DELETED) else current.deletedIds,
         )
     }
 
@@ -70,6 +88,10 @@ internal object AppNotificationHistoryStore {
                         root.optJSONArray("notifications") ?: JSONArray(),
                     ),
                     hasUnread = root.optBoolean("hasUnread", false),
+                    deletedIds = root.optJSONArray("deletedIds")?.let { ids ->
+                        ((ids.length() - MAX_DELETED).coerceAtLeast(0) until ids.length())
+                            .mapNotNull { ids.opt(it) as? String }.distinct()
+                    }.orEmpty(),
                 )
                 else -> StoredAppNotificationHistory()
             }
@@ -78,6 +100,7 @@ internal object AppNotificationHistoryStore {
 
     fun encodeState(state: StoredAppNotificationHistory): String = JSONObject()
         .put("hasUnread", state.hasUnread)
+        .put("deletedIds", JSONArray(state.deletedIds.takeLast(MAX_DELETED)))
         .put(
             "notifications",
             JSONArray().apply {

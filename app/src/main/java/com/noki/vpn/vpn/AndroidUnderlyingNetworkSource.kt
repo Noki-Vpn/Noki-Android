@@ -45,6 +45,16 @@ internal class AndroidUnderlyingNetworkSource(
         }
     }
 
+    fun stillValidated(snapshot: UnderlyingNetworkSnapshot): Boolean {
+        val network = snapshot.network ?: return false
+        val connectivity = manager ?: return false
+        val blocked = synchronized(this) { network in uidBlockedNetworks }
+        val candidate = connectivity.toCandidate(network, false, blocked) ?: return false
+        return !candidate.isBlockedForUid && candidate.hasInternet && candidate.isValidated &&
+            candidate.isNotSuspended && candidate.kind == snapshot.kind &&
+            connectionSignature(network, candidate.kind, connectivity.getLinkProperties(network)) == snapshot.signature
+    }
+
     fun currentObservation(): UnderlyingNetworkObservation<UnderlyingNetworkSnapshot> {
         val connectivityManager = manager
             ?: return UnderlyingNetworkObservation(UnderlyingNetworkAvailability.None)
@@ -73,6 +83,7 @@ internal class AndroidUnderlyingNetworkSource(
                 kind = selected.kind,
                 signature = connectionSignature(selected.value, selected.kind, linkProperties),
                 vpnShouldBeMetered = vpnShouldBeMetered,
+                linkSignature = linkSignature(linkProperties),
                 dnsSignature = listOf(
                     linkProperties?.dnsServers.orEmpty().joinToString(",") { it.hostAddress.orEmpty() },
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -91,7 +102,7 @@ internal class AndroidUnderlyingNetworkSource(
                     append("; down_kbps=").append(capabilities?.linkDownstreamBandwidthKbps ?: 0)
                     append("; up_kbps=").append(capabilities?.linkUpstreamBandwidthKbps ?: 0)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                        append("; private_dns=").append(!linkProperties?.privateDnsServerName.isNullOrBlank())
+                        append("; private_dns=").append(linkProperties?.isPrivateDnsActive == true)
                     }
                 },
             ),
@@ -129,8 +140,14 @@ internal class AndroidUnderlyingNetworkSource(
             network: Network,
             kind: EndpointRankingPolicy.NetworkKind,
             links: LinkProperties?,
+            interfaceIndex: Int = links?.interfaceName?.takeIf { it.isNotBlank() }?.let {
+                runCatching { android.system.Os.if_nametoindex(it) }.getOrNull()
+            } ?: 0,
         ): String = listOf(
-            network.toString(), kind.name, links?.interfaceName.orEmpty(),
+            network.toString(), kind.name, links?.interfaceName.orEmpty(), interfaceIndex.toString(),
+        ).joinToString(":")
+
+        internal fun linkSignature(links: LinkProperties?): String = listOf(
             links?.linkAddresses.orEmpty().map { it.toString() }.sorted().joinToString(","),
             links?.routes.orEmpty().map { it.toString() }.sorted().joinToString(","),
         ).joinToString(":")

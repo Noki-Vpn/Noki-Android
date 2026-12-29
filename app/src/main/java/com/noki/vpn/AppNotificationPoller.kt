@@ -1,27 +1,40 @@
 package com.noki.vpn
 
-import android.os.Build
+import android.os.SystemClock
 import android.content.Context
 import com.noki.vpn.data.BackendApiClient
 import com.noki.vpn.data.AppNotificationHistoryStore
 import com.noki.vpn.data.SettingsRepository
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+// UI and service hand off the same retry. The server does not replay
+// previous broadcasts over HTTP, so only restore missing FCM registration.
+internal class NotificationPollThrottle(private val intervalMillis: Long = 30_000L) {
+    private var lastKey: Pair<String, String>? = null
+    private var lastSuccessAt = 0L
+
+    fun canPoll(key: Pair<String, String>, nowMillis: Long): Boolean =
+        lastKey != key || nowMillis - lastSuccessAt !in 0L until intervalMillis
+
+    fun onSuccess(key: Pair<String, String>, nowMillis: Long) {
+        lastKey = key
+        lastSuccessAt = nowMillis
+    }
+}
+
 object AppNotificationPoller {
     private val pollMutex = Mutex()
+    private val throttle = NotificationPollThrottle()
 
-    suspend fun pollOnce(
+    suspend fun retryRegistrationIfNeeded(
         context: Context,
         repository: SettingsRepository,
         backendApi: BackendApiClient,
-        token: String,
+        shouldPoll: () -> Boolean = { true },
     ) {
-        if (token.isBlank()) return
-        if (repository.isFcmPushRegistered()) return
         pollMutex.withLock {
-            if (repository.isFcmPushRegistered()) return
+            if (!shouldPoll()) return
             val session = repository.load()
             if (!AppNotificationHistoryStore.canPersistForSession(
                     isAuthenticated = session.isAuthenticated,
@@ -32,40 +45,11 @@ object AppNotificationPoller {
             ) {
                 return
             }
-            if (session.backendAccessToken != token) return
-            val seenIds = repository.loadSeenAppNotificationIds()
-            val fresh = backendApi.appNotifications(token)
-                .asReversed()
-                .filter { it.id !in seenIds }
-            for (notification in fresh) {
-                val accepted = repository.acceptAppNotification(notification, session) {
-                    if (AppBroadcastNotifier.show(context, notification,
-                            userId = session.userProfile.backendUserId, deviceId = session.backendDeviceId)) {
-                        repository.markAppNotificationsSeen(listOf(notification.id))
-                    }
-                }
-                if (!accepted) return
-                if (notification.action == MainActivity.APP_NOTIFICATION_ACTION_OPEN_SECURITY_UPDATE) {
-                    val updateAvailable = try {
-                        backendApi.androidUpdateAvailable(
-                            token = token,
-                            versionCode = repository.currentAppVersionCode(),
-                            abis = Build.SUPPORTED_ABIS.toList(),
-                        )
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        null
-                    }
-                    if (updateAvailable != null) {
-                        if (updateAvailable) {
-                            repository.markAndroidUpdateAvailable()
-                        } else {
-                            repository.clearAndroidUpdateAvailable()
-                        }
-                    }
-                }
-            }
+            if (repository.isFcmPushRegistered(session.backendDeviceId)) return
+            val key = session.userProfile.backendUserId to session.backendDeviceId
+            if (!throttle.canPoll(key, SystemClock.elapsedRealtime())) return
+            FcmTokenRegistrar.syncCurrentTokenIfAvailable(context, repository, backendApi)
+            throttle.onSuccess(key, SystemClock.elapsedRealtime())
         }
     }
 }

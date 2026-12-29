@@ -17,6 +17,34 @@ import java.util.concurrent.atomic.AtomicInteger
 
 class AuthTokenRefresherTest {
     @Test
+    fun failedDurableStagePreventsNetworkRotationUntilSameRequestIsDurable() = runBlocking {
+        val actual = InMemoryAtomicStoredSettingsStore(authenticatedSettings())
+        var failStage = true
+        val store = object : AtomicAuthSettingsStore by actual {
+            override fun stageRefreshRequest(expectedSession: StoredSettings, requestId: String): Pair<StoredSettings, Boolean> {
+                val staged = actual.stageRefreshRequest(expectedSession, requestId)
+                if (failStage) error("simulated_commit_failure")
+                return staged
+            }
+        }
+        val api = object : AuthRefreshApi {
+            val ids = mutableListOf<String?>()
+            override suspend fun refreshAuthToken(refreshToken: String, deviceId: String?, requestId: String?): BackendAuthTokens {
+                ids += requestId
+                return rotatedTokens()
+            }
+        }
+        assertTrue(runCatching { AuthTokenRefresher(store, api).refreshStoredTokens() }.isFailure)
+        val pending = actual.load().backendRefreshRequestId
+        assertNotNull(pending)
+        assertEquals(emptyList<String>(), api.ids)
+        failStage = false
+        assertEquals("new-access", AuthTokenRefresher(store, api).refreshStoredTokens()?.accessToken)
+        assertEquals(listOf(pending), api.ids)
+        assertNull(actual.load().backendRefreshRequestId)
+    }
+
+    @Test
     fun backgroundLeavesFreshTokensUnchanged() = runBlocking {
         val nowMillis = 1_800_000_000_000L
         val token = accessToken(nowMillis / 1_000L + 3_600L)
@@ -285,6 +313,38 @@ class AuthTokenRefresherTest {
         assertEquals("refresh-20", decoded.last())
     }
 
+    @Test
+    fun absentJournalIsEmptyButMalformedEntriesNeverBecomeSuccessfulRevocations() {
+        assertEquals(emptyList<String>(), PendingLogoutRevocationCodec.decode(null))
+        assertEquals(emptyList<String>(), PendingLogoutRevocationCodec.decode("[]"))
+        for (payload in listOf("", "malformed", "[1]", "[] stale", """["valid",null]""", """[" "]""")) {
+            val error = runCatching { PendingLogoutRevocationCodec.decode(payload) }.exceptionOrNull()
+            assertEquals(SettingsUnavailableException.Reason.CORRUPT, (error as? SettingsUnavailableException)?.reason)
+        }
+    }
+
+    @Test
+    fun lateRefreshFailureCannotAppendToANewOwnersLog() = runBlocking {
+        val store = InMemoryAtomicStoredSettingsStore(authenticatedSettings())
+        val api = ControlledAuthRefreshApi(rotatedTokens())
+        val buffer = AppLogBuffer()
+        val refresher = AuthTokenRefresher(store, api, captureFailureLogger = {
+            val generation = buffer.generation()
+            val write: (Throwable) -> Unit = {
+                buffer.enqueue(AppLogEntry("2026-01-01T00:00:00Z", "error", "auth", "stale"), generation)
+            }
+            write
+        })
+        val refresh = async { runCatching { refresher.refreshStoredTokens() } }
+        api.requestStarted.await()
+        store.clearAuthAndStageRefreshToken()
+        store.replaceAuthAndStagePreviousRefreshToken(rotatedTokens())
+        buffer.invalidate()
+        api.releaseResponse.completeExceptionally(BackendException("offline", 503))
+        assertTrue(refresh.await().isFailure)
+        assertTrue(buffer.drain(buffer.generation()).isEmpty())
+    }
+
     private fun authenticatedSettings(): StoredSettings =
         DefaultStoredSettingsFactory.create().copy(
             personalizationSettings = PersonalizationSettings(language = AppLanguage.EN),
@@ -358,6 +418,13 @@ internal class InMemoryAtomicStoredSettingsStore(
             val (updated, result) = transform(settings)
             settings = updated
             result
+        }
+
+    override fun stageRefreshRequest(expectedSession: StoredSettings, requestId: String): Pair<StoredSettings, Boolean> =
+        synchronized(lock) {
+            if (!settings.hasSameAuthSessionAs(expectedSession)) return@synchronized settings to false
+            settings = settings.copy(backendRefreshRequestId = requestId)
+            settings to true
         }
 
     override fun clearAuthAndStageRefreshToken(): StoredSettings = synchronized(lock) {

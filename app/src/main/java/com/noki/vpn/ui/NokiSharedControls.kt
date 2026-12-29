@@ -671,6 +671,9 @@ internal fun NokiDialog(
     title: String,
     onDismiss: () -> Unit,
     maxWidth: Dp = 480.dp,
+    titleContent: @Composable (TextUnit, TextUnit) -> Unit = { size, height ->
+        Text(title, color = NokiTextPrimary, fontSize = size, lineHeight = height)
+    },
     content: @Composable ColumnScope.() -> Unit,
 ) {
     NokiModal(onDismiss) {
@@ -685,8 +688,7 @@ internal fun NokiDialog(
                 .verticalScroll(rememberScrollState()).padding(if (isTelevision) 26.dp else 20.dp),
             verticalArrangement = Arrangement.spacedBy(if (isTelevision) 20.dp else 14.dp),
         ) {
-            if (title.isNotBlank()) Text(title, color = NokiTextPrimary, fontSize = if (isTelevision) 24.sp else 21.sp,
-                lineHeight = if (isTelevision) 30.sp else 27.sp)
+            if (title.isNotBlank()) titleContent(if (isTelevision) 24.sp else 21.sp, if (isTelevision) 30.sp else 27.sp)
             CompositionLocalProvider(LocalFrostedBackdrop provides backdrop) { content() }
         }
     }

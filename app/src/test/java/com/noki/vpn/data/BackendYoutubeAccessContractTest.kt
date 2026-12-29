@@ -152,7 +152,7 @@ class BackendYoutubeAccessContractTest {
         assertEquals(listOf("POST", "GET", "POST"), admissions.map { it.method })
         admissions.forEachIndexed { index, request ->
             assertNull(request.header("X-Youtube-Transport"))
-            assertEquals("1", request.header("X-Noki-Dual-Stack"))
+            assertNull(request.header("X-Noki-Dual-Stack"))
             assertEquals("Bearer access", request.header("Authorization"))
             assertEquals("device", request.header("X-Device-Id"))
             assertEquals("key", request.header("X-Device-Key"))
@@ -160,6 +160,8 @@ class BackendYoutubeAccessContractTest {
             assertEquals("signed-nonce-${index + 1}", request.header("X-Device-Signature"))
         }
         val create = JSONObject(Buffer().also { admissions.first().body!!.writeTo(it) }.readUtf8())
+        assertTrue(requests.filter { it.url.encodedPath.endsWith("/challenge") }
+            .all { it.header("X-Noki-Dual-Stack") == "1" })
         assertEquals(setOf("request_id", "device_id", "device_key", "device_nonce", "device_signature", "public_key_id"), create.keys().asSequence().toSet())
         assertEquals(keyId, create.getString("public_key_id"))
         assertThrows(IllegalArgumentException::class.java) { runBlocking {

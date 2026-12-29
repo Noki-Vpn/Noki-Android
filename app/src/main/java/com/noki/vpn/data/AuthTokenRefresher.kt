@@ -14,6 +14,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 import java.util.UUID
@@ -21,7 +22,7 @@ import java.util.UUID
 internal class AuthTokenRefresher(
     private val store: AtomicAuthSettingsStore,
     private val api: AuthRefreshApi,
-    private val onRefreshFailure: (Throwable) -> Unit = {},
+    private val captureFailureLogger: (() -> (Throwable) -> Unit)? = null,
     private val onRevocationPending: () -> Unit = {},
 ) {
     suspend fun refreshStoredTokens(): BackendAuthTokens? = refreshStoredTokensIfExpiringBefore(null)
@@ -30,6 +31,7 @@ internal class AuthTokenRefresher(
         refreshStoredTokensIfExpiringBefore(nowMillis / 1_000L + REFRESH_AHEAD_SECONDS)
 
     private suspend fun refreshStoredTokensIfExpiringBefore(expiryCutoffSeconds: Long?): BackendAuthTokens? {
+        val logFailure = captureFailureLogger?.invoke()
         val observed = store.load()
         val observedRefreshToken = observed.backendRefreshToken?.takeIf { it.isNotBlank() } ?: return null
         return refreshMutex.withLock {
@@ -51,7 +53,7 @@ internal class AuthTokenRefresher(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
-                onRefreshFailure(error)
+                runCatching { logFailure?.invoke(error) }
                 throw error
             }
         }
@@ -62,15 +64,7 @@ internal class AuthTokenRefresher(
         storedRefreshToken: String,
     ): BackendAuthTokens? {
         val requestId = current.backendRefreshRequestId ?: UUID.randomUUID().toString()
-        var requestStaged = false
-        val staged = store.updateSettings { latest ->
-            if (latest.hasSameAuthSessionAs(current)) {
-                requestStaged = true
-                latest.copy(backendRefreshRequestId = requestId)
-            } else {
-                latest
-            }
-        }
+        val (staged, requestStaged) = store.stageRefreshRequest(current, requestId)
         if (!requestStaged) {
             return if (staged.hasDifferentAuthTokenBundleFrom(current)) {
                 staged.toAuthTokensOrNull()
@@ -167,13 +161,21 @@ internal object PendingLogoutRevocationCodec {
     ).toString()
 
     fun decode(raw: String?): List<String> {
-        if (raw.isNullOrBlank()) return emptyList()
-        return runCatching {
-            val json = JSONArray(raw)
+        if (raw == null) return emptyList()
+        return try {
+            val parser = JSONTokener(raw)
+            val json = parser.nextValue()
+            require(json is JSONArray && parser.nextClean() == '\u0000')
             buildList {
-                repeat(json.length()) { index -> add(json.optString(index)) }
+                repeat(json.length()) { index ->
+                    val token = json.get(index)
+                    require(token is String && token.isNotBlank())
+                    add(token)
+                }
             }.normalized()
-        }.getOrDefault(emptyList())
+        } catch (_: Exception) {
+            throw SettingsUnavailableException(SettingsUnavailableException.Reason.CORRUPT)
+        }
     }
 
     private fun List<String>.normalized(): List<String> =
@@ -227,6 +229,8 @@ class PendingLogoutRevocationWorker(
             if (completed) Result.success() else Result.retry()
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (error: SettingsUnavailableException) {
+            if (error.reason == SettingsUnavailableException.Reason.UNAVAILABLE) Result.retry() else Result.failure()
         } catch (_: Exception) {
             Result.retry()
         }

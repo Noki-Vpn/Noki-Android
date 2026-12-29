@@ -17,6 +17,49 @@ import org.junit.Test
 
 class AuthenticatedSessionCoordinatorTest {
     @Test
+    fun malformedBootstrapPublishesLoginAndSchedulesRefresh() = runBlocking {
+        val store = InMemoryAtomicStoredSettingsStore(DefaultStoredSettingsFactory.create())
+        val authSession = AuthSessionCoordinator(store, AuthTokenRefresher(store, NoRefreshApi))
+        var published: AppUiState? = null
+        var deferred = false
+        val coordinator = AuthenticatedSessionCoordinator(
+            authSessionCoordinator = authSession,
+            registerCurrentDevice = { device() },
+            bindTokensToRegisteredDevice = { tokens, _ -> tokens },
+            stageTemporaryVpnForRevoke = {},
+            stopTemporaryVpn = {},
+            syncBootstrap = { _, _ -> throw IllegalArgumentException("malformed bootstrap") },
+            publishAuthenticatedState = { published = it },
+            onBootstrapDeferred = {
+                assertTrue(published?.isAuthenticated == true)
+                deferred = true
+            },
+        )
+        coordinator.complete(tokens(), AppUiState(isAuthenticated = true))
+        assertTrue(store.load().isAuthenticated)
+        assertTrue(deferred)
+    }
+
+    @Test
+    fun failureAfterCommitBeforePublicationRollsBackAuth() = runBlocking {
+        val store = InMemoryAtomicStoredSettingsStore(DefaultStoredSettingsFactory.create())
+        val authSession = AuthSessionCoordinator(store, AuthTokenRefresher(store, NoRefreshApi))
+        val coordinator = AuthenticatedSessionCoordinator(
+            authSessionCoordinator = authSession,
+            registerCurrentDevice = { device() },
+            bindTokensToRegisteredDevice = { tokens, _ -> tokens },
+            stageTemporaryVpnForRevoke = { error("stage failed") },
+            stopTemporaryVpn = {},
+            syncBootstrap = { _, state -> state },
+            publishAuthenticatedState = { error("must not publish") },
+        )
+        assertTrue(runCatching { coordinator.complete(tokens(), AppUiState(isAuthenticated = true)) }.isFailure)
+        assertFalse(store.load().isAuthenticated)
+        assertEquals(null, authSession.attempt())
+        assertEquals(listOf("refresh"), store.pendingLogoutRevocations())
+    }
+
+    @Test
     fun `pending credentials survive device binding bootstrap failure and durable token commit`() = runBlocking {
         val store = InMemoryAtomicStoredSettingsStore(DefaultStoredSettingsFactory.create())
         val authSession = AuthSessionCoordinator(store, AuthTokenRefresher(store, NoRefreshApi))

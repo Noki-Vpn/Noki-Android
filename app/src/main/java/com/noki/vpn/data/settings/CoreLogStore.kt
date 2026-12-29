@@ -256,7 +256,9 @@ internal class CoreLogStore private constructor(private val journal: AtomicFile)
                 """((?:inbound|outbound|endpoint)/(?:tun|direct|vless|hysteria2|nokinv|naive|wireguard)|dns(?:/transport/(?:local|tcp|udp))?|router|network)(?:\[([a-z0-9_-]{1,64})\])?:"""
         )
         private val allowedTags = setOf("proxy", "bootstrap", "youtube-ru")
-        private val markers = listOf("connection reset", "connection refused", "deadline exceeded", "network unreachable",
+        private val markers = listOf("missing ipv6 local address", "missing ipv4 local address", "outbound not found",
+            "no available network interface", "network is unreachable", "no route to host", "cannot assign requested address",
+            "connection reset", "connection refused", "deadline exceeded", "network unreachable",
             "context canceled", "broken pipe", "handshake", "timed out", "timeout", "lookup failed",
             "exchange failed", "connection to", "connection from", "network changed", "updated default interface")
 

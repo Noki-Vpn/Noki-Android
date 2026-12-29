@@ -9,12 +9,15 @@ import java.util.Locale
 internal object AppLogStore {
     const val EXPORT_MAX_CHARS = 200_000
 
-    fun export(logs: List<AppLogEntry>): String {
+    private val eventCode = Regex("[a-z][a-z0-9_]{0,95}")
+    private val errorCode = Regex("backend_[0-9]{1,3}|network|error|[A-Z][A-Za-z0-9]{0,80}(?:Exception|Error)")
+
+    fun export(logs: List<AppLogEntry>, automatic: Boolean = false): String {
         if (logs.isEmpty()) return EXPORT_HEADER + "(no local events yet)\n"
         val blocks = ArrayDeque<String>()
         var remaining = EXPORT_MAX_CHARS - EXPORT_HEADER.length
         for (entry in logs.sortedBy { it.timestamp }.asReversed()) {
-            val block = exportBlock(entry)
+            val block = exportBlock(if (automatic) entry.forAutomaticUpload() else entry)
             if (block.length > remaining) {
                 if (blocks.isEmpty()) {
                     var end = remaining - OVERSIZED_EVENT_MARKER.length
@@ -28,6 +31,18 @@ internal object AppLogStore {
         }
         return EXPORT_HEADER + blocks.joinToString("")
     }
+
+    // Older encrypted journals can contain free-form backend errors. Restrict
+    // unattended uploads at export time, including events written before upgrade.
+    private fun AppLogEntry.forAutomaticUpload() = copy(
+        level = level.takeIf(eventCode::matches) ?: "info",
+        category = category.takeIf(eventCode::matches) ?: "app",
+        message = message.takeIf(eventCode::matches) ?: "event_omitted",
+        errorType = errorType?.takeIf(errorCode::matches),
+        details = null,
+        serverCountry = null,
+        endpointRating = null,
+    )
 
     private fun exportBlock(entry: AppLogEntry): String = buildString {
         append(entry.timestamp)

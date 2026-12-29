@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
@@ -46,6 +47,7 @@ import com.noki.vpn.R
 import com.noki.vpn.data.AppLanguage
 import com.noki.vpn.data.DeviceTrafficMonitor
 import com.noki.vpn.data.VpnConnectionState
+import com.noki.vpn.observedVpnState
 import com.styropyr0.prismal.sources.PrismalGlassLayer
 import java.util.Locale
 import kotlinx.coroutines.delay
@@ -106,17 +108,16 @@ internal fun HomePowerButton(
     scale: Float,
     connectionState: VpnConnectionState,
     language: AppLanguage,
+    tunPresent: Boolean = connectionState == VpnConnectionState.CONNECTED,
     onClick: () -> Unit,
 ) {
-    val label = when (connectionState) {
-        VpnConnectionState.CONNECTED -> tr(language, "Отключить VPN", "Disconnect VPN")
-        VpnConnectionState.CONNECTING -> tr(language, "Отменить подключение", "Cancel connection")
+    val label = when {
+        connectionState == VpnConnectionState.CONNECTING -> tr(language, "Отменить подключение", "Cancel connection")
+        tunPresent || connectionState == VpnConnectionState.CONNECTED -> tr(language, "Отключить VPN", "Disconnect VPN")
         else -> tr(language, "Подключить VPN", "Connect VPN")
     }
-    val buttonColor = when (connectionState) {
-        VpnConnectionState.CONNECTED, VpnConnectionState.CONNECTING -> HomeAccentPrimary
-        VpnConnectionState.DISCONNECTED, VpnConnectionState.FAILED -> HomePowerIdle
-    }
+    val buttonColor = if (tunPresent || connectionState == VpnConnectionState.CONNECTED ||
+        connectionState == VpnConnectionState.CONNECTING) HomeAccentPrimary else HomePowerIdle
     if (isTelevision) {
         val shape = RoundedCornerShape(16.dp)
         Row(modifier.nokiActionBackground(buttonColor, shape)
@@ -157,7 +158,7 @@ internal fun HomeStatusCard(
     scale: Float,
     backdrop: PrismalGlassLayer?,
     liveGlassEnabled: Boolean,
-    timeLabel: String,
+    timeLabel: String?,
     statusLabel: String,
     statusColor: Color,
 ) {
@@ -170,7 +171,12 @@ internal fun HomeStatusCard(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text(
+            if (timeLabel == null) {
+                Box(Modifier.height(designDp(26f, scale)), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(Modifier.size(designDp(17f, scale)), color = statusColor,
+                        trackColor = statusColor.copy(alpha = 0.24f), strokeWidth = 2.dp)
+                }
+            } else Text(
                 text = timeLabel,
                 color = HomeTextPrimary,
                 fontFamily = ManropeFontFamily,
@@ -206,7 +212,7 @@ internal fun currentMetrics(
     state: com.noki.vpn.AppUiState,
     deviceTraffic: HomeDeviceTrafficSnapshot,
 ): HomeMetricsSnapshot {
-    val isConnected = state.connectionState == VpnConnectionState.CONNECTED
+    val isConnected = state.isVpnConnected
     val selectedLocation = homeSelectedLocation(state.locations, state.userProfile)
     val ruRelay = state.advancedSettings.ruRelayEnabled
     if (!isConnected && !ruRelay && (selectedLocation == null || !selectedLocation.isOnline)) {
@@ -328,8 +334,14 @@ internal fun homeConnectionStatusLabel(
     language: AppLanguage,
     state: VpnConnectionState,
     failureReason: String,
-): String =
-    when (state) {
+    tunPresent: Boolean = state == VpnConnectionState.CONNECTED,
+    blockingTunnel: Boolean = false,
+): String {
+    if (tunPresent && blockingTunnel) return tr(language, "Трафик заблокирован", "Traffic blocked")
+    if (tunPresent && state == VpnConnectionState.DISCONNECTED) {
+        return tr(language, "Отключение", "Disconnecting")
+    }
+    return when (observedVpnState(state, tunPresent)) {
         VpnConnectionState.DISCONNECTED -> tr(language, "Не подключено", "Not connected")
         VpnConnectionState.CONNECTING -> tr(language, "Подключение", "Connecting")
         VpnConnectionState.CONNECTED -> tr(language, "Подключено", "Connected")
@@ -337,8 +349,7 @@ internal fun homeConnectionStatusLabel(
             tr(language, "Ошибка подключения", "Connection failed")
         }
     }
+}
 
 @Composable
-internal fun designSp(value: Float, scale: Float) = with(LocalDensity.current) {
-    (value * scale).dp.toSp()
-}
+internal fun designSp(value: Float, scale: Float) = (value * scale).sp

@@ -30,6 +30,38 @@ class PaymentCheckoutWorkflowTest {
             { status() }, { savedId }, { savedId = it }, { paid++ }, { _, _, _, _ -> promoResponse() }, pollDelayMillis = 1)
     }
 
+    @Test fun `failed invoice creation advises checking history before another payment`() = runBlocking {
+        val f = Fixture(this)
+        f.state = f.state.copy(personalizationSettings = f.state.personalizationSettings.copy(language = AppLanguage.EN))
+        f.workflow.prepare(); yield()
+        val errors = listOf(java.io.IOException("private_detail"), org.json.JSONException("private_detail"),
+            BackendException("private_detail", 502))
+        for ((index, error) in errors.withIndex()) {
+            f.response = { throw error }
+            f.workflow.submit(plan.code); yield()
+            val message = f.state.paymentCheckout.error.orEmpty()
+            assertTrue("PAY-01" in message && "payment history" in message && "private_detail" !in message)
+            assertEquals(index + 1, f.calls)
+            assertNull(f.state.paymentCheckout.launchUrl)
+            assertNull(f.state.paymentCheckout.result)
+            assertFalse(f.state.paymentCheckout.isSubmitting)
+            assertEquals(0, f.paid)
+        }
+    }
+
+    @Test fun `promo rejection is localized and unknown payment errors do not expose details`() = runBlocking {
+        val f = Fixture(this)
+        f.state = f.state.copy(personalizationSettings = f.state.personalizationSettings.copy(language = AppLanguage.EN))
+        f.promoResponse = { throw BackendException("Промокод не действует на выбранный тариф", 422) }
+        f.workflow.submitPromo("PROMO", plan.code); yield()
+        assertEquals("This promo code does not apply to this plan.", f.state.paymentCheckout.promoError)
+        f.state = f.state.copy(personalizationSettings = f.state.personalizationSettings.copy(language = AppLanguage.RU))
+        f.status = { throw BackendException("provider_private_detail", 502) }
+        f.workflow.loadHistory(); yield()
+        val message = f.state.paymentCheckout.historyError.orEmpty()
+        assertTrue("HTTP-502" in message && "provider" !in message)
+    }
+
     @Test fun `history discards old account responses and promo is passed only for its plan`() = runBlocking {
         val f = Fixture(this)
         f.workflow.loadHistory(); yield()

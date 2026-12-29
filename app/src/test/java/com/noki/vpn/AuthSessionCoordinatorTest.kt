@@ -22,6 +22,21 @@ import java.util.concurrent.atomic.AtomicInteger
 
 class AuthSessionCoordinatorTest {
     @Test
+    fun startupRefreshSkipsHealthyAccessToken() = runBlocking {
+        val expiry = System.currentTimeMillis() / 1000L + 3600L
+        val payload = java.util.Base64.getUrlEncoder().withoutPadding()
+            .encodeToString("{\"exp\":$expiry}".toByteArray())
+        val token = "header.$payload.signature"
+        val store = InMemoryAtomicStoredSettingsStore(authenticatedSettings().copy(backendAccessToken = token))
+        val api = ControlledAuthRefreshApi(rotatedTokens()).also { it.releaseResponse.complete(Unit) }
+        val coordinator = AuthSessionCoordinator(store, AuthTokenRefresher(store, api))
+        coordinator.restore(store.load())
+        coordinator.refreshExpiring(checkNotNull(coordinator.attempt()))
+        assertEquals(token, coordinator.snapshot().accessToken)
+        assertEquals(0, api.callCount.get())
+    }
+
+    @Test
     fun refreshEndpointUnauthorizedIsReportedSeparatelyFromResourceUnauthorized() = runBlocking {
         val store = InMemoryAtomicStoredSettingsStore(authenticatedSettings())
         val refreshRejection = BackendException("invalid_refresh_token", 401)

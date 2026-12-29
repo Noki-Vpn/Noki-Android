@@ -16,7 +16,6 @@ object VpnConfigFactory {
     private const val YOUTUBE_TAG = "youtube-ru"
     private const val YOUTUBE_NODE_DNS_TAG = "youtube-node-dns"
     private const val YOUTUBE_EGRESS_DNS_TAG = "youtube-egress-dns"
-    private const val YOUTUBE_RULE = "geosite:youtube"
     private const val ENTRY_ROUTE_HOST = "entry-route.invalid"
     private const val ENTRY_ROUTE_PORT = 62101
 
@@ -104,7 +103,7 @@ object VpnConfigFactory {
         .put("dns", JSONObject().put("servers", JSONArray().put(bootstrapServer())).put("final", BOOTSTRAP_TAG))
         .put("outbounds", JSONArray().put(proxyOutbound(profile)))
         .put("route", JSONObject().put("final", "proxy").put("auto_detect_interface", true)
-            .put("default_domain_resolver", resolver(BOOTSTRAP_TAG)))
+            .put("default_domain_resolver", outerResolver()))
         .toString(2)
 
     private fun routedConfig(settings: AdvancedSettings, geodata: GeositeAsset.Snapshot, outbounds: JSONArray,
@@ -112,10 +111,7 @@ object VpnConfigFactory {
                               youtubeConnection: YoutubeConnectionConfig?, ipv6Available: Boolean,
                               endpoints: JSONArray = JSONArray()): JSONObject {
         val normalized = DomainRulePolicy.normalizeSettings(settings)
-        val selectors = (normalized.alwaysOnDomains + normalized.bypassDomains +
-            if (normalized.youtubeNoAdsEnabled) listOf(YOUTUBE_RULE) else emptyList())
-            .filter { it.startsWith("geosite:") }.toSet()
-        val resolved = GeositeAsset.resolveDomains(geodata.geosite, selectors)
+        val resolved = GeositeAsset.resolveDomains(geodata.geosite, DomainRulePolicy.geositeSelectors(normalized))
         val russian = if (DomainRulePolicy.RUSSIAN_RESOURCES_RULE in normalized.bypassDomains) {
             domainMatch(listOf(DomainRulePolicy.RUSSIAN_RESOURCES_RULE), resolved)
                 ?: throw IllegalArgumentException("geosite_category_ru_empty")
@@ -125,9 +121,9 @@ object VpnConfigFactory {
         if (!ipv6Available) {
             rules.put(JSONObject().put("ip_version", 6).put("action", "reject").put("no_drop", true))
         }
+        // HTTP/3 needs its own hostname even when a DIRECT site shares the destination IP.
         rules.put(JSONObject().put("inbound", JSONArray().put("tun"))
-            .put("action", "sniff").put("sniffer", JSONArray().put("http").put("tls")
-                .apply { if (normalized.youtubeNoAdsEnabled) put("quic") }))
+            .put("action", "sniff").put("sniffer", JSONArray().put("http").put("tls").put("quic")))
         rules.put(JSONObject().put("port", JSONArray().put(53)).put("action", "hijack-dns"))
         // Dedicated resolver IPs also match when the HTTPS hostname is unavailable.
         val dohDestinations = JSONArray()
@@ -144,11 +140,30 @@ object VpnConfigFactory {
         rules
             .put(JSONObject().put("port", JSONArray().put(853)).put("network", JSONArray().put("tcp").put("udp"))
                 .put("action", "reject"))
-        rules.put(route(JSONObject().put("ip_cidr", JSONArray(privateCidrs)), "direct"))
         val dnsRules = JSONArray()
-        if (normalized.youtubeNoAdsEnabled) {
-            val youtube = domainMatch(listOf(YOUTUBE_RULE), resolved)
+        // Explicit VPN policy wins over every direct route, but never over the safety guards above.
+        domainMatch(normalized.alwaysOnDomains, resolved)?.let { match ->
+            rules.put(route(JSONObject(match.toString()), "proxy"))
+            dnsRules.put(match.put("server", DNS_TAG))
+        }
+        val youtube = if (normalized.youtubeNoAdsEnabled) {
+            domainMatch(listOf(DomainRulePolicy.YOUTUBE_RULE), resolved)
                 ?: throw IllegalArgumentException("geosite_youtube_empty")
+        } else null
+        // The app may still have an AAAA from before the VPN started. Reuse its
+        // accepted TCP stream, but dial the detected host over the IPv4-only peer.
+        if (youtube != null && ipv6Available) {
+            fun youtubeV6(condition: JSONObject) = JSONObject().put("type", "logical").put("mode", "and")
+                .put("rules", JSONArray().put(JSONObject().put("ip_version", 6)).put(youtube).put(condition))
+            // Do not redirect private destinations, or let them reach the direct rule below.
+            val unsupported = JSONObject().put("type", "logical").put("mode", "or").put("rules", JSONArray()
+                .put(JSONObject().put("network", "udp")).put(JSONObject().put("ip_cidr", JSONArray(privateCidrs))))
+            rules.put(youtubeV6(unsupported).put("action", "reject").put("no_drop", true))
+            rules.put(youtubeV6(JSONObject().put("network", "tcp")).put("action", "resolve")
+                .put("use_detected_domain", true).put("strategy", "ipv4_only"))
+        }
+        rules.put(route(JSONObject().put("ip_cidr", JSONArray(privateCidrs)), "direct"))
+        if (youtube != null) {
             // Media QUIC is dropped by the gateway. The API must use its TLS-only mixed exit.
             // Keep redirector available for HTTP/3 and the endpoint health check.
             val tcpOnly = JSONObject().put("type", "logical").put("mode", "or").put("rules", JSONArray()
@@ -161,12 +176,10 @@ object VpnConfigFactory {
                 .put("action", "reject").put("no_drop", true))
             rules.put(route(networkDomainMatch(youtube, "udp"), YOUTUBE_TAG).put("udp_timeout", "120s"))
             rules.put(route(networkDomainMatch(youtube, "tcp"), YOUTUBE_TAG))
-            // The dedicated gateway selects the API's upstream family. Media keeps its IPv4 path.
-            if (ipv6Available) {
-                dnsRules.put(JSONObject().put("type", "logical").put("mode", "and").put("rules", JSONArray()
-                    .put(youtube).put(JSONObject().put("query_type", JSONArray(listOf("AAAA", "HTTPS", "SVCB")))))
-                    .put("action", "predefined").put("rcode", "NOERROR"))
-            }
+            // HTTPS/SVCB can advertise HTTP/3 and IPv6 hints even with an IPv4-only resolver.
+            dnsRules.put(JSONObject().put("type", "logical").put("mode", "and").put("rules", JSONArray()
+                .put(youtube).put(JSONObject().put("query_type", JSONArray(listOf("AAAA", "HTTPS", "SVCB")))))
+                .put("action", "predefined").put("rcode", "NOERROR"))
             dnsRules.put(JSONObject(youtube.toString()).put("action", "evaluate")
                 .put("server", YOUTUBE_NODE_DNS_TAG).put("timeout", "450ms"))
             dnsRules.put(JSONObject().put("action", "respond").put("match_response", true).put("response_rcode", "NOERROR"))
@@ -178,15 +191,6 @@ object VpnConfigFactory {
         russian?.let {
             rules.put(route(JSONObject(it.toString()), "direct"))
             dnsRules.put(JSONObject(it.toString()).put("server", BOOTSTRAP_TAG))
-        }
-        val bootstrapDomains = JSONObject().put("domain_suffix", JSONArray().put("googleapis.cn"))
-        rules.put(route(JSONObject(bootstrapDomains.toString()), "direct"))
-        dnsRules.put(bootstrapDomains.put("server", BOOTSTRAP_TAG))
-
-        // An explicit VPN rule wins over a broader custom bypass in both rule sets.
-        domainMatch(normalized.alwaysOnDomains, resolved)?.let { match ->
-            rules.put(route(JSONObject(match.toString()), "proxy"))
-            dnsRules.put(match.put("server", DNS_TAG))
         }
         // A failed underlay lookup never falls back to node DNS.
         domainMatch(normalized.bypassDomains.filterNot { it == DomainRulePolicy.RUSSIAN_RESOURCES_RULE }, resolved)?.let { match ->
@@ -229,6 +233,9 @@ object VpnConfigFactory {
 
     private fun route(match: JSONObject, outbound: String): JSONObject = match.put("action", "route").put("outbound", outbound)
     private fun bootstrapServer(): JSONObject = JSONObject().put("type", "local").put("tag", BOOTSTRAP_TAG)
+    // The physical path's address family is independent from the VPN exit's IPv6 capability.
+    // Keep A/AAAA (including DNS64) available for the protected outer dial, not the inner traffic.
+    private fun outerResolver(): JSONObject = JSONObject().put("server", BOOTSTRAP_TAG).put("strategy", "prefer_ipv4")
     private fun resolver(server: String, dual: Boolean = false): JSONObject = JSONObject().put("server", server)
         .put("strategy", if (dual) "prefer_ipv6" else "ipv4_only")
 
@@ -286,7 +293,7 @@ object VpnConfigFactory {
                 .put("shaping", "off").put("web_profile", "coherent")
                 .put("tls", JSONObject().put("enabled", true).put("server_name", profile.serverName)
                     .put("min_version", "1.3"))
-                .put("domain_resolver", resolver(BOOTSTRAP_TAG))
+                .put("domain_resolver", outerResolver())
         }
         require(profile.uuid.isNotBlank()) { "vpn_profile_invalid" }
         if (kind == "naive") {
@@ -299,7 +306,7 @@ object VpnConfigFactory {
                 .put("username", profile.vpnUsername).put("password", profile.uuid)
                 .put("quic", false).put("udp_over_tcp", JSONObject().put("enabled", true).put("version", 2))
                 .put("tls", JSONObject().put("enabled", true).put("server_name", profile.serverName))
-                .put("domain_resolver", resolver(BOOTSTRAP_TAG))
+                .put("domain_resolver", outerResolver())
         }
         val hy2 = kind in setOf("hysteria", "hysteria2", "hy2")
         if (hy2) {
@@ -325,7 +332,7 @@ object VpnConfigFactory {
         } else require(profile.publicKey.isBlank() && profile.shortId.isBlank()) { "vpn_profile_option_unsupported" }
         return JSONObject().put("tag", "proxy").put("type", if (hy2) "hysteria2" else "vless")
             .put("server", profile.host).put("server_port", port).put("tls", tls)
-            .put("domain_resolver", resolver(BOOTSTRAP_TAG)).apply {
+            .put("domain_resolver", outerResolver()).apply {
                 if (hy2) put("password", profile.uuid) else {
                     // Keep the existing transport alive even when the app using it is idle.
                     put("tcp_keep_alive", "45s")

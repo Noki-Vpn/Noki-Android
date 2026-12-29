@@ -6,9 +6,11 @@ import com.noki.vpn.data.PlanCode
 import com.noki.vpn.data.ServerSelectionMode
 import com.noki.vpn.data.MultiHopSettings
 import com.noki.vpn.data.RuRelaySelection
+import com.noki.vpn.data.VpnProtocol
 
 object VpnSettingsTransactionPolicy {
     private data class SelectionKey(
+        val effectiveProtocol: VpnProtocol,
         val endpointSelectionMode: EndpointSelectionMode,
         val manualEndpointCode: String,
         val manualEndpointGroupKey: String,
@@ -24,6 +26,7 @@ object VpnSettingsTransactionPolicy {
     )
 
     private fun StoredSettings.selectionKey() = SelectionKey(
+        advancedSettings.effectiveProtocol,
         advancedSettings.endpointSelectionMode,
         advancedSettings.manualEndpointCode,
         advancedSettings.manualEndpointGroupKey,
@@ -110,12 +113,12 @@ object VpnSettingsTransactionPolicy {
         requiresReapply = !sameRuntimeDomains(persisted, candidate),
     )
 
-    private fun sameRuntimeDomains(first: StoredSettings, second: StoredSettings): Boolean {
+    fun sameRuntimeDomains(first: StoredSettings, second: StoredSettings): Boolean {
         return first.advancedSettings.alwaysOnDomains == second.advancedSettings.alwaysOnDomains &&
             first.advancedSettings.bypassDomains == second.advancedSettings.bypassDomains
     }
 
-    private fun withRuntimeDomains(base: StoredSettings, source: StoredSettings): StoredSettings {
+    fun withRuntimeDomains(base: StoredSettings, source: StoredSettings): StoredSettings {
         return base.copy(
             advancedSettings = base.advancedSettings.copy(
                 alwaysOnDomains = source.advancedSettings.alwaysOnDomains,

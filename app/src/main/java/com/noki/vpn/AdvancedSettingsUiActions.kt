@@ -4,6 +4,7 @@ import android.content.Context
 import com.noki.vpn.data.AdvancedSettings
 import com.noki.vpn.data.AppFilterMode
 import com.noki.vpn.data.AppDiagnosticLogPolicy
+import com.noki.vpn.data.DomainRulePolicy
 import com.noki.vpn.data.EndpointGroupPolicy
 import com.noki.vpn.data.VpnConnectionState
 import com.noki.vpn.data.VpnEndpointOption
@@ -11,6 +12,7 @@ import com.noki.vpn.data.VpnProtocol
 import com.noki.vpn.data.VpnSessionCoordinator
 import com.noki.vpn.data.MultiHopSettings
 import com.noki.vpn.vpn.AppVpnService
+import com.noki.vpn.vpn.GeositeAsset
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -82,7 +84,12 @@ internal fun AppUiRuntime.applyAppRoutingSettings() {
 internal fun AppUiRuntime.setYoutubeNoAdsEnabled(enabled: Boolean) {
     val next = AdvancedSettingsStateReducer.setYoutubeNoAdsEnabled(uiState, enabled)
     if (next == uiState) return
-    applyAndPersist(next)
+    val required = if (next.advancedSettings.youtubeNoAdsEnabled) listOf(DomainRulePolicy.YOUTUBE_RULE) else emptyList()
+    if (!GeositeAsset.withValidatedNewRules(application, required) { applyAndPersist(next) }) {
+        uiState = uiState.copy(inlineMessage = tr(uiState.personalizationSettings.language,
+            "В текущей базе GeoSite нет правил для YouTube", "The current GeoSite database has no YouTube rules"))
+        return
+    }
     if (uiState.connectionState == VpnConnectionState.CONNECTED ||
         uiState.connectionState == VpnConnectionState.CONNECTING) vpnCommands.restart()
 }
@@ -102,6 +109,7 @@ internal fun AppUiRuntime.setGamingModeEnabled(enabled: Boolean) {
 private fun AppUiRuntime.applyRouteSelection(next: AppUiState) {
     if (next == uiState) return
     val ruModeChanged = next.advancedSettings.ruRelayEnabled != uiState.advancedSettings.ruRelayEnabled
+    if (ruModeChanged) vpnPreparationJob?.cancel()
     endpointOptionsRefreshJob?.cancel()
     endpointOptionsRefreshJob = null
     endpointOptionsRefreshCountryCode = null
@@ -121,7 +129,7 @@ private fun AppUiRuntime.applyRouteSelection(next: AppUiState) {
         uiState = uiState.copy(isRefreshingData = false)
         launchBackendRefresh(BackendRefreshTrigger.Initial)
     }
-    prepareVpnInAdvance()
+    prepareVpnInAdvance(enabledRelay = persisted.takeIf { ruModeChanged && it.advancedSettings.ruRelayEnabled })
     refreshClientLatenciesAsync(uiState.locations)
     if (uiState.connectionState == VpnConnectionState.CONNECTED ||
         uiState.connectionState == VpnConnectionState.CONNECTING
@@ -311,21 +319,18 @@ internal fun AppUiRuntime.addAlwaysOnDomain() {
     addAlwaysOnDomain(uiState.alwaysOnInput)
 }
 
-internal fun AppUiRuntime.addAlwaysOnDomain(value: String) {
+internal fun AppUiRuntime.addAlwaysOnDomain(value: String): Boolean =
     persistAndApplyDomainRules(AdvancedSettingsStateReducer.addAlwaysOnDomain(uiState, value))
-}
 
 internal fun AppUiRuntime.addBypassDomain() {
     addBypassDomain(uiState.bypassInput)
 }
 
-internal fun AppUiRuntime.addBypassDomain(value: String) {
+internal fun AppUiRuntime.addBypassDomain(value: String): Boolean =
     persistAndApplyDomainRules(AdvancedSettingsStateReducer.addBypassDomain(uiState, value))
-}
 
-internal fun AppUiRuntime.updateAlwaysOnDomain(oldDomain: String, newDomain: String) {
+internal fun AppUiRuntime.updateAlwaysOnDomain(oldDomain: String, newDomain: String): Boolean =
     persistAndApplyDomainRules(AdvancedSettingsStateReducer.updateAlwaysOnDomain(uiState, oldDomain, newDomain))
-}
 
 internal fun AppUiRuntime.removeAlwaysOnDomain(domain: String) {
     persistAndApplyDomainRules(AdvancedSettingsStateReducer.removeAlwaysOnDomain(uiState, domain))
@@ -335,17 +340,21 @@ internal fun AppUiRuntime.removeBypassDomain(domain: String) {
     persistAndApplyDomainRules(AdvancedSettingsStateReducer.removeBypassDomain(uiState, domain))
 }
 
-internal fun AppUiRuntime.updateBypassDomain(oldDomain: String, newDomain: String) {
+internal fun AppUiRuntime.updateBypassDomain(oldDomain: String, newDomain: String): Boolean =
     persistAndApplyDomainRules(AdvancedSettingsStateReducer.updateBypassDomain(uiState, oldDomain, newDomain))
-}
 
-internal fun AppUiRuntime.persistAndApplyDomainRules(newState: AppUiState) {
-    val effect = if (AppVpnService.liveRuntimeState().state == VpnConnectionState.CONNECTED) {
-        SettingsEffect.ApplyRuntimeSettings
-    } else {
-        SettingsEffect.None
+internal fun AppUiRuntime.persistAndApplyDomainRules(newState: AppUiState): Boolean {
+    val previous = uiState.advancedSettings
+    val next = newState.advancedSettings
+    val added = (next.alwaysOnDomains - previous.alwaysOnDomains.toSet()) +
+        (next.bypassDomains - previous.bypassDomains.toSet())
+    return GeositeAsset.withValidatedNewRules(application, added) {
+        val effect = when (AppVpnService.liveRuntimeState().state) {
+            VpnConnectionState.CONNECTED, VpnConnectionState.CONNECTING -> SettingsEffect.ApplyRuntimeSettings
+            else -> SettingsEffect.None
+        }
+        applyAndPersist(newState, effect)
     }
-    applyAndPersist(newState, effect)
 }
 
 internal fun AppUiRuntime.applyLoggingPrivacyState(settings: AdvancedSettings) {

@@ -1,7 +1,11 @@
 package com.noki.vpn.data
 
 import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl
@@ -37,9 +41,22 @@ internal class BackendTransport(
     }
 
     suspend fun stream(request: Request, sink: (ResponseBody) -> Unit) {
-        execute(streamingClient, request) { response ->
-            if (!response.isSuccessful) throw backendError(response, response.body.readLimitedText())
-            sink(response.body)
+        val writer = Mutex()
+        try {
+            execute(streamingClient, request) { response ->
+                if (!response.isSuccessful) throw backendError(response, response.body.readLimitedText())
+                if (!writer.tryLock()) return@execute
+                try {
+                    sink(response.body)
+                } finally {
+                    writer.unlock()
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            // OkHttp can still be writing after call.cancel(). Wait for the file to
+            // close, then keep late callbacks out while the caller deletes it.
+            withContext(NonCancellable) { writer.lock() }
+            throw cancelled
         }
     }
 
@@ -50,7 +67,9 @@ internal class BackendTransport(
     ): T {
         validate(request.url)
         return suspendCancellableCoroutine { continuation ->
-            val call = client.newCall(request.newBuilder().header("X-Noki-Dual-Stack", "1").build())
+            // The dedicated YouTube peer has its own address policy, independent of the main VPN.
+            val call = client.newCall(if ("youtube-access" in request.url.pathSegments) request
+                else request.newBuilder().header("X-Noki-Dual-Stack", "1").build())
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: java.io.IOException) {

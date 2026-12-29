@@ -4,6 +4,71 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class EndpointRankingPolicyTest {
+    @Test
+    fun unknownLegacyCodeCannotSelectAnUnrelatedTransport() {
+        val manual = AdvancedSettings(protocol = VpnProtocol.REALITY,
+            endpointSelectionMode = EndpointSelectionMode.MANUAL, manualEndpointCode = "absent")
+        val candidates = listOf(tcpCandidate("port-a"))
+        assertEquals(emptyList<BackendEndpointCandidate>(), EndpointGroupPolicy.manualCandidates(candidates, manual))
+        assertEquals(candidates, EndpointGroupPolicy.manualCandidates(candidates, manual.copy(manualEndpointCode = "")))
+        assertEquals(candidates, EndpointGroupPolicy.manualCandidates(candidates, manual.copy(manualEndpointCode = "port-a")))
+    }
+
+    @Test
+    fun startupFallbackKeepsManualTransportButAllowsAnotherPort() {
+        val failed = tcpCandidate("first")
+        val port = tcpCandidate("second").copy(entryPort = 8443)
+        val other = hysteriaCandidate("other")
+        val key = EndpointGroupPolicy.groupKey(failed)
+        val manual = AdvancedSettings(protocol = VpnProtocol.REALITY,
+            endpointSelectionMode = EndpointSelectionMode.MANUAL, manualEndpointCode = failed.code,
+            manualEndpointGroupKey = key)
+        val remaining = listOf(other, port)
+        assertEquals(listOf(port), EndpointGroupPolicy.startupAlternatives(remaining, manual, setOf(key)))
+        assertEquals(emptyList<BackendEndpointCandidate>(),
+            EndpointGroupPolicy.startupAlternatives(listOf(other), manual, setOf(key)))
+        assertEquals(listOf(other), EndpointGroupPolicy.startupAlternatives(remaining, AdvancedSettings(), setOf(key)))
+    }
+
+    @Test
+    fun saturationMayWidenTheRttPoolOnlyForMeasuredNearbyAlternatives() {
+        val time = "1970-01-01T00:00:00Z"
+        val first = VpnServer("a", "A", "DE", "de", "a", 443, true, latencyMs = 20, weight = 1, metricsAt = time)
+        val second = first.copy(id = "b", latencyMs = 45, weight = 640)
+        val auto = UserProfile(serverSelectionMode = ServerSelectionMode.AUTO)
+        fun order(a: VpnServer, b: VpnServer, profile: UserProfile = auto) =
+            EndpointRankingPolicy.rankServers(listOf(a, b), profile, nowMillis = 5_000L, random = { 0.0 }).map { it.id }
+
+        assertEquals(listOf("b", "a"), order(first, second))
+        assertEquals(listOf("a", "b"), order(first, second.copy(latencyMs = 180)))
+        assertEquals(listOf("a", "b"), order(first, second.copy(latencyMs = null)))
+        assertEquals(listOf("a", "b"), order(first, second.copy(latencyMs = 0)))
+        assertEquals(listOf("a", "b"), order(first, second.copy(weight = 9)))
+        assertEquals(listOf("a", "b"), order(first.copy(metricsAt = null), second))
+        assertEquals(listOf("a", "b"), order(first, second.copy(metricsAt = null)))
+        assertEquals(listOf("a"), order(first, second, auto.copy(
+            serverSelectionMode = ServerSelectionMode.SERVER, selectedNodeId = "a")))
+        assertEquals(listOf("a"), order(first, second.copy(countryCode = "FR"), auto.copy(
+            serverSelectionMode = ServerSelectionMode.COUNTRY, selectedCountryCode = "DE")))
+    }
+
+    @Test
+    fun equalOrMissingRttPreservesFairSelectionAndDiscardsOldLoad() {
+        val time = "1970-01-01T00:00:00Z"
+        val auto = UserProfile(serverSelectionMode = ServerSelectionMode.AUTO)
+        for (latency in listOf(22, null)) {
+            val a = VpnServer("a", "A", "DE", "de", "a", 443, true, latencyMs = latency, weight = 1, metricsAt = time)
+            fun count(weight: Int, now: Long) = (0 until 100).count { draw ->
+                EndpointRankingPolicy.rankServers(listOf(a, a.copy(id = "b", weight = weight)), auto, now,
+                    random = { (draw + 0.5) / 100 }).first().id == "a"
+            }
+            assertEquals(50, count(1, 0))
+            assertEquals(10, count(9, 45_000))
+            assertEquals(50, count(9, 45_001))
+            assertEquals(50, count(9, -5_001))
+        }
+    }
+
     @Test fun catalogPrefersSelectionWeightAndRetainsLegacyDynamicBandwidthWhenAbsent() {
         val location = org.json.JSONObject("""{"id":"lv","code":"lv","name":"LV","entry_host":"vpn.example","country_code":"LV",
             "servers":[{"id":"node","name":"Node","country_code":"LV","location_code":"lv","host":"vpn.example",

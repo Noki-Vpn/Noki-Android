@@ -44,8 +44,8 @@ class NokiQuickSettingsTileServiceTest {
         it.onCreate()
     }
 
-    private fun publish(state: VpnConnectionState) {
-        ReflectionHelpers.setStaticField(AppVpnService::class.java, "liveRuntimeState", previous.copy(state = state))
+    private fun publish(state: VpnConnectionState, reason: String? = null) {
+        ReflectionHelpers.setStaticField(AppVpnService::class.java, "liveRuntimeState", previous.copy(state = state, reason = reason))
         application.sendBroadcast(Intent(AppVpnService.ACTION_STATE_CHANGED).setPackage(application.packageName))
         ShadowLooper.idleMainLooper()
     }
@@ -69,7 +69,12 @@ class NokiQuickSettingsTileServiceTest {
             assertEquals(Tile.STATE_ACTIVE, service.qsTile.state)
             publish(VpnConnectionState.FAILED)
             assertEquals(Tile.STATE_INACTIVE, service.qsTile.state)
-            assertEquals("Ошибка", service.qsTile.subtitle.toString())
+            assertEquals(true, service.qsTile.subtitle.toString().contains("VPN-01"))
+            publish(VpnConnectionState.FAILED, "failed to dial 203.0.113.1")
+            assertEquals(true, service.qsTile.subtitle.toString().contains("VPN-01"))
+            assertEquals(false, service.qsTile.subtitle.toString().contains("203.0.113"))
+            publish(VpnConnectionState.FAILED, "underlay_unavailable")
+            assertEquals(true, service.qsTile.subtitle.toString() in setOf("Ожидание сети", "Waiting for network"))
         } finally { service.onDestroy() }
     }
 

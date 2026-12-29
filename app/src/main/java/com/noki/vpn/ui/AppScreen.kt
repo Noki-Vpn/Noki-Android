@@ -15,6 +15,13 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.Text
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
@@ -116,6 +123,22 @@ fun AppScreen(
     onSaveSupportAttachment: (com.noki.vpn.SupportAttachmentSaveRequest) -> Unit = {},
     onCustomBackgroundRequested: () -> Unit = {},
 ) {
+    if (state.settingsUnavailable) {
+        val russian = LocalConfiguration.current.locales[0].language == "ru"
+        Column(
+            Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars).verticalScroll(rememberScrollState()).padding(24.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(if (russian) "Не удалось прочитать сохранённые настройки. Данные не удалены." else
+                "Could not read saved settings. Your data has not been deleted.")
+            Button(onClick = viewModel::retrySettingsLoad) { Text(if (russian) "Повторить" else "Retry") }
+            if (state.hasOwnedVpnSession) {
+                Button(onClick = onDisconnectClicked) { Text(if (russian) "Остановить VPN" else "Stop VPN") }
+            }
+        }
+        return
+    }
     LaunchedEffect(state.supportChat.saveRequest?.id, state.supportChat.savePickerPending) {
         val request = state.supportChat.saveRequest
         if (request != null && state.supportChat.savePickerPending) {
@@ -346,8 +369,7 @@ fun AppScreen(
                             onTelegramClick = onTelegramLoginClicked,
                             onTemporaryVpnClick = {
                                 if (state.vpnRuntimeMode == VpnRuntimeMode.AUTH_TEMP &&
-                                    (state.connectionState == VpnConnectionState.CONNECTED ||
-                                        state.connectionState == VpnConnectionState.CONNECTING)
+                                    state.hasOwnedVpnSession
                                 ) {
                                     onDisconnectClicked()
                                 } else {

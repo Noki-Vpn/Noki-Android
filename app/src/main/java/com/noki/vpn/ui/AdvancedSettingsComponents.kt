@@ -58,15 +58,14 @@ internal fun AdvancedText(
     maxLines: Int = 1,
 ) {
     val configuration = LocalConfiguration.current
-    val density = LocalDensity.current
     val contentScale = nokiAdaptiveMetrics(configuration.screenWidthDp.dp).contentScale
     Text(
         text = text,
         color = color,
         fontFamily = ManropeFontFamily,
         fontWeight = fontWeight,
-        fontSize = (fontSize * contentScale / density.fontScale).sp,
-        lineHeight = (lineHeight * contentScale / density.fontScale).sp,
+        fontSize = (fontSize * contentScale).sp,
+        lineHeight = (lineHeight * contentScale).sp,
         textAlign = textAlign,
         maxLines = maxLines,
         overflow = TextOverflow.Ellipsis,

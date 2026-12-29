@@ -12,6 +12,62 @@ import org.junit.Test
 
 class EndpointHealthEventsConcurrencyTest {
     @Test
+    fun invalidHealthAcknowledgementKeepsTheOriginalBatch() = runBlocking {
+        val store = InMemoryEndpointHealthEventStore()
+        val queued = listOf(event("queued"))
+        store.saveEndpointHealthEventQueue(queued)
+        val reporter = EndpointHealthEventReporter(store, upload = { _, _ ->
+            throw org.json.JSONException("invalid acknowledgement")
+        })
+        reporter.flush(settings("token"))
+        assertEquals(queued, store.loadEndpointHealthEventQueue())
+    }
+
+    @Test
+    fun unavailableSettingsKeepQueuedEventsForTheirOriginalSession() = runBlocking {
+        val store = InMemoryEndpointHealthEventStore()
+        val original = settings("first-token")
+        val replacement = settings("second-token")
+        var current: StoredSettings? = null
+        val queued = listOf(event("queued"))
+        store.saveEndpointHealthEventQueue(queued)
+        val sent = mutableListOf<Pair<String, List<EndpointHealthEvent>>>()
+        val reporter = EndpointHealthEventReporter(store, upload = { token, batch -> sent += token to batch },
+            loadSettings = { current ?: throw SettingsUnavailableException(SettingsUnavailableException.Reason.UNAVAILABLE) })
+        reporter.recordEvent(original, event("stale"))
+        reporter.recordHeartbeatIfDue(original, "endpoint", EndpointRankingPolicy.NetworkKind.WIFI, null)
+        reporter.flush(original)
+        assertEquals(0L, store.loadEndpointHealthLastHeartbeatAtMillis())
+        current = replacement
+        reporter.flush(original)
+        assertTrue(sent.isEmpty())
+        assertEquals(queued, store.loadEndpointHealthEventQueue())
+        current = original
+        reporter.flush(original)
+        assertEquals(listOf("first-token" to queued), sent)
+        assertTrue(store.loadEndpointHealthEventQueue().isEmpty())
+    }
+
+    @Test
+    fun unavailableSettingsAtAcknowledgementCannotEraseReplacementEvents() = runBlocking {
+        val store = InMemoryEndpointHealthEventStore()
+        val original = settings("first-token")
+        var available = true
+        val queued = listOf(event("same"))
+        store.saveEndpointHealthEventQueue(queued)
+        val reporter = EndpointHealthEventReporter(store, upload = { _, _ ->
+            available = false
+            store.saveEndpointHealthEventQueue(queued)
+        }, loadSettings = {
+            if (!available) throw SettingsUnavailableException(SettingsUnavailableException.Reason.UNAVAILABLE)
+            original
+        })
+        reporter.flush(original)
+        assertFalse(available)
+        assertEquals(queued, store.loadEndpointHealthEventQueue())
+    }
+
+    @Test
     fun `a rejected token cannot flood health uploads across reporters while waiting for refresh`() = runBlocking {
         val store = InMemoryEndpointHealthEventStore()
         val attempts = mutableListOf<String>()

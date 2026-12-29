@@ -83,13 +83,13 @@ elif mode=='extract':
     actual={'python':sys.version.split()[0],'zlib':zlib.ZLIB_VERSION,'zlib_runtime':zlib.ZLIB_RUNTIME_VERSION}
     assert actual==inputs['packaging'], 'Packaging runtime mismatch: expected '+str(inputs['packaging'])+', actual '+str(actual)
     assert inputs['source_commit']=='55faa763f986f4ca8a492d9b2719bc6330d2bef5'
-    assert inputs['version'] in ('1.14.1-extended-2.7.2-nokinv-28','1.14.1-extended-2.7.2-nokinv-30','1.14.1-extended-2.7.2-nokinv-31','1.14.1-extended-2.7.2-nokinv-32','1.14.1-extended-2.7.2-nokinv-33','1.14.1-extended-2.7.2-nokinv-34','1.14.1-extended-2.7.2-nokinv-35','1.14.1-extended-2.7.2-nokinv-36','1.14.1-extended-2.7.2-nokinv-37','1.14.1-extended-2.7.2-nokinv-38','1.14.1-extended-2.7.2-nokinv-39','1.14.1-extended-2.7.2-nokinv-40','1.14.1-extended-2.7.2-nokinv-41')
+    assert inputs['version'] in ('1.14.1-extended-2.7.2-nokinv-28','1.14.1-extended-2.7.2-nokinv-30','1.14.1-extended-2.7.2-nokinv-31','1.14.1-extended-2.7.2-nokinv-32','1.14.1-extended-2.7.2-nokinv-33','1.14.1-extended-2.7.2-nokinv-34','1.14.1-extended-2.7.2-nokinv-35','1.14.1-extended-2.7.2-nokinv-36','1.14.1-extended-2.7.2-nokinv-37','1.14.1-extended-2.7.2-nokinv-38','1.14.1-extended-2.7.2-nokinv-39','1.14.1-extended-2.7.2-nokinv-40','1.14.1-extended-2.7.2-nokinv-41','1.14.1-extended-2.7.2-nokinv-41-android.1','1.14.1-extended-2.7.2-nokinv-41-android.2','1.14.1-extended-2.7.2-nokinv-41-android.3')
     assert inputs['local_source_commit']=='0d157d028f75f0e5f554f5b0aa53863fce4a0a1c'
     assert inputs['abis']==['arm64-v8a','armeabi-v7a','x86_64']
     assert sha((source/'build-libbox.ps1').read_bytes())==inputs['recipe_sha256']
     assert inputs['android_api']==26
     assert inputs['tags']==['with_gvisor','with_quic','with_wireguard','with_utls','with_naive_outbound']
-    expected_mod='19b10a3f1fac82ddafcc9f4e8d4a68c06a9f32ed7c32d2da4885ffd1a52a3181' if inputs['version']=='1.14.1-extended-2.7.2-nokinv-41' else '7a6d2e3d501fbf021c0a118152115c034a3a8d6a3d0517a7831a39b565accc8c'
+    expected_mod='19b10a3f1fac82ddafcc9f4e8d4a68c06a9f32ed7c32d2da4885ffd1a52a3181' if inputs['version'] in ('1.14.1-extended-2.7.2-nokinv-41','1.14.1-extended-2.7.2-nokinv-41-android.1','1.14.1-extended-2.7.2-nokinv-41-android.2','1.14.1-extended-2.7.2-nokinv-41-android.3') else '7a6d2e3d501fbf021c0a118152115c034a3a8d6a3d0517a7831a39b565accc8c'
     assert sha((source/'src/go.mod').read_bytes())==expected_mod==inputs['source_go_mod_sha256']
     assert sha((source/'src/go.sum').read_bytes())=='7aebd46dd3d5c6d61dd479ae7297c8c35b569b54745fe0ca68c5466f7f7ed38a'
     for tree in inputs['trees']:
@@ -127,7 +127,7 @@ elif mode=='merge':
     assert b'minSdkVersion="26"' in members['AndroidManifest.xml']
     for name in ('LICENSE','COPYING','NOTICE'):
         members['assets/licenses/libbox/'+name]=(source/name).read_bytes()
-    if inputs['version']=='1.14.1-extended-2.7.2-nokinv-41':
+    if inputs['version'] in ('1.14.1-extended-2.7.2-nokinv-41','1.14.1-extended-2.7.2-nokinv-41-android.1','1.14.1-extended-2.7.2-nokinv-41-android.2','1.14.1-extended-2.7.2-nokinv-41-android.3'):
         members['assets/licenses/wireguard-go/LICENSE']=(source/'third_party/wireguard-go/LICENSE').read_bytes()
     target=output/'libbox.aar'
     with zipfile.ZipFile(target,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=9) as archive:
@@ -141,7 +141,7 @@ elif mode=='merge':
     if inputs['aar_sha256'] is not None:
         assert result['aar_sha256']==inputs['aar_sha256'], 'AAR byte reproduction mismatch; output retained'
     else:
-        assert inputs['version'] in ('1.14.1-extended-2.7.2-nokinv-30','1.14.1-extended-2.7.2-nokinv-31','1.14.1-extended-2.7.2-nokinv-32','1.14.1-extended-2.7.2-nokinv-33','1.14.1-extended-2.7.2-nokinv-34','1.14.1-extended-2.7.2-nokinv-35','1.14.1-extended-2.7.2-nokinv-36','1.14.1-extended-2.7.2-nokinv-37','1.14.1-extended-2.7.2-nokinv-38','1.14.1-extended-2.7.2-nokinv-39','1.14.1-extended-2.7.2-nokinv-40','1.14.1-extended-2.7.2-nokinv-41'), 'missing expected AAR checksum'
+        assert inputs['version'] in ('1.14.1-extended-2.7.2-nokinv-30','1.14.1-extended-2.7.2-nokinv-31','1.14.1-extended-2.7.2-nokinv-32','1.14.1-extended-2.7.2-nokinv-33','1.14.1-extended-2.7.2-nokinv-34','1.14.1-extended-2.7.2-nokinv-35','1.14.1-extended-2.7.2-nokinv-36','1.14.1-extended-2.7.2-nokinv-37','1.14.1-extended-2.7.2-nokinv-38','1.14.1-extended-2.7.2-nokinv-39','1.14.1-extended-2.7.2-nokinv-40','1.14.1-extended-2.7.2-nokinv-41','1.14.1-extended-2.7.2-nokinv-41-android.1','1.14.1-extended-2.7.2-nokinv-41-android.2','1.14.1-extended-2.7.2-nokinv-41-android.3'), 'missing expected AAR checksum'
     print(json.dumps({k:v for k,v in result.items() if k!='members'}))
 else:
     raise ValueError(mode)
@@ -189,7 +189,7 @@ try {
     $env:GOTMPDIR = Join-Path $OutputDirectory 'tmp'; $env:TMP = $env:GOTMPDIR; $env:TEMP = $env:GOTMPDIR
     New-Item -ItemType Directory -Force -Path $env:GOBIN, $env:GOTMPDIR | Out-Null
     $env:GOFLAGS = '-mod=readonly -p=4'; $env:GOMAXPROCS = '4'; $env:GOSUMDB = 'sum.golang.org'
-    $env:GOPROXY = 'https://proxy.golang.org,direct'
+    $env:GOPROXY = if ($env:NOKI_LIBBOX_OFFLINE -eq '1') { 'off' } else { 'https://proxy.golang.org,direct' }
     $env:GONOSUMDB = ''; $env:GONOPROXY = ''; $env:GOPRIVATE = ''; $env:GODEBUG = ''
     $env:GOOS = 'windows'; $env:GOARCH = 'amd64'; $env:CGO_ENABLED = '0'; $env:GOARM = ''
     $env:JAVA_HOME = $JavaHome; $env:ANDROID_HOME = $AndroidSdk; $env:ANDROID_SDK_ROOT = $AndroidSdk; $env:ANDROID_NDK_HOME = $NdkRoot

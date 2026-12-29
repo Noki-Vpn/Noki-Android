@@ -1,5 +1,6 @@
 package com.noki.vpn.data
 
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -15,6 +16,112 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.system.measureTimeMillis
 
 class ClientLatencySamplerTest {
+    @Test
+    fun cancellingPreflightClosesAnUninterruptibleSocketAndStopsFurtherProbes() = runBlocking {
+        val connected = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val closed = CountDownLatch(1)
+        val forceRelease = CountDownLatch(1)
+        val calls = AtomicInteger()
+        val job = launch(kotlinx.coroutines.Dispatchers.IO) {
+            kotlinx.coroutines.runInterruptible {
+                DeviceLatency.measureTcpConnectMs("127.0.0.1", 443, 4000, onDiagnostic = {}, socketFactory = {
+                    object : java.net.Socket() {
+                        override fun connect(endpoint: java.net.SocketAddress?, timeout: Int) {
+                            calls.incrementAndGet()
+                            connected.complete(Unit)
+                            while (forceRelease.count > 0) {
+                                try { forceRelease.await() } catch (_: InterruptedException) { }
+                            }
+                            throw java.net.SocketException("closed")
+                        }
+                        override fun close() {
+                            forceRelease.countDown()
+                            closed.countDown()
+                            super.close()
+                        }
+                    }
+                })
+            }
+        }
+        try {
+            withTimeout(2_000L) { connected.await() }
+            job.cancel()
+            withTimeout(2_000L) { job.join() }
+            assertTrue(closed.await(1, TimeUnit.SECONDS))
+            assertEquals(1, calls.get())
+        } finally {
+            forceRelease.countDown()
+        }
+    }
+
+    @Test
+    fun preflightRacesTheNextAddressWithoutDividingTheDeadline() {
+        val addresses = Array(4) { java.net.InetAddress.getByAddress(byteArrayOf(127, 0, 0, (it + 1).toByte())) }
+        val release = java.util.concurrent.CountDownLatch(1)
+        val measured = try {
+            DeviceLatency.measureTcpConnectMs("endpoint.example", 443, 2000, onDiagnostic = {},
+                lookup = { addresses }, socketFactory = {
+                    object : java.net.Socket() {
+                        override fun connect(endpoint: java.net.SocketAddress?, timeout: Int) {
+                            if ((endpoint as java.net.InetSocketAddress).address == addresses.last() && timeout > 500) return
+                            release.await(timeout.toLong(), java.util.concurrent.TimeUnit.MILLISECONDS)
+                            throw java.net.SocketTimeoutException()
+                        }
+                    }
+                })
+        } finally {
+            release.countDown()
+        }
+        assertTrue(measured != null)
+    }
+
+    @Test
+    fun startupSamplerDoesNotLoseTheFifthTargetBehindFourSlowProbes() = runBlocking {
+        val fastStarted = java.util.concurrent.CountDownLatch(1)
+        val sampler = ClientLatencySampler(tcpAttempts = 1, locationTimeoutMillis = 750L,
+            tcpConnect = { host, _, _ ->
+                if (host == "fast") {
+                    fastStarted.countDown()
+                    190
+                } else {
+                    fastStarted.await(2, java.util.concurrent.TimeUnit.SECONDS)
+                    null
+                }
+            }, icmpPing = { _, _, _ -> null })
+        val nodes = listOf("slow1", "slow2", "slow3", "slow4", "fast").map {
+            VpnServer(it, it, "LV", "lv", it, 443, true)
+        }
+        val target = ServerLocation("lv", country = "LV", city = "", host = "lv", isOnline = true, servers = nodes)
+        assertEquals(listOf(190), sampler.measure(listOf(target)).values.toList())
+    }
+
+    @Test fun tcpPreflightTriesOtherAddressesAndFamiliesWithinOneBudget() {
+        val first = InetAddress.getByName("192.0.2.1")
+        val second = InetAddress.getByName("192.0.2.2")
+        val v6 = InetAddress.getByName("2001:db8::1")
+        // The staggered probes can run concurrently. A successful socket cancels
+        // the others, so let every fake report before completing the winner.
+        val attempted = java.util.concurrent.ConcurrentHashMap<InetAddress, Int>()
+        val started = java.util.concurrent.CountDownLatch(3)
+        val result = DeviceLatency.measureTcpConnectMs("endpoint.example", 443, 800,
+            onDiagnostic = {},
+            lookup = { arrayOf(first, second, v6) },
+            socketFactory = {
+                object : java.net.Socket() {
+                    override fun connect(endpoint: java.net.SocketAddress?, timeout: Int) {
+                        val address = (endpoint as java.net.InetSocketAddress).address
+                        attempted[address] = timeout
+                        started.countDown()
+                        if (address != second) throw java.net.SocketTimeoutException("fake unreachable address")
+                        assertTrue(started.await(timeout.toLong(), java.util.concurrent.TimeUnit.MILLISECONDS))
+                    }
+                }
+            })
+        assertTrue(result != null)
+        assertEquals(setOf(first, v6, second), attempted.keys)
+        assertTrue(attempted.values.all { it in 1 until 800 })
+    }
+
     @org.junit.Test fun icmpSelectionBindsTheRealPhysicalInterfaceAndRequiresAnAnswer() {
         val commands = mutableListOf<List<String>>()
         val measured = DeviceLatency.measureIcmpOnInterface("203.0.113.7", "wlan0") { args, _ ->
@@ -57,6 +164,11 @@ class ClientLatencySamplerTest {
                 error("A numeric address must never enter the DNS executor")
             }
             assertEquals("104.252.30.180", address?.hostAddress)
+            val verdict = DeviceLatency.preflightResult { onSkipped ->
+                DeviceLatency.measureTcpConnectMs("endpoint.example", 443, 50, onDiagnostic = {},
+                    onSkipped = onSkipped, lookup = { error("All DNS slots are occupied") })
+            }
+            assertNull("A full local DNS queue did not test the port", verdict)
             release.countDown()
             blocked.forEach { it.get(1, TimeUnit.SECONDS) }
         } finally {

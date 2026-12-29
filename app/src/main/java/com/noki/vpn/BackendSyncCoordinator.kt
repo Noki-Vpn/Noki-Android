@@ -11,6 +11,8 @@ import com.noki.vpn.data.BootstrapStateMapper
 import com.noki.vpn.data.ServerLocation
 import com.noki.vpn.data.clientLatencyTargetKey
 import com.noki.vpn.data.RuRelayCatalog
+import com.noki.vpn.data.RecentRuRelayCatalog
+import com.noki.vpn.data.VpnConnectionState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -38,8 +40,10 @@ internal class BackendSyncCoordinator(
     private val androidUpdateLoader: AndroidUpdateStateLoader,
     private val profileAvatarLoader: ProfileAvatarLoader,
     private val ruCatalogLoader: suspend (String, String, String?) -> RuRelayCatalog,
+    private val networkSignature: () -> String? = { null },
 ) {
     suspend fun syncState(request: BackendSyncRequest): BackendSyncResult = coroutineScope {
+        val discovery = RecentRuRelayCatalog.invalidate()
         val bootstrap = bootstrapLoader.bootstrap(
             token = request.token,
             deviceId = request.currentDeviceId.ifBlank { null },
@@ -53,17 +57,23 @@ internal class BackendSyncCoordinator(
             }
         }
         if (currentDevice?.isActive != true) throw CurrentDeviceAccessRevokedException()
-        val ruForeignNodes = async {
-            if (!request.baseState.advancedSettings.ruRelayEnabled) return@async emptyList()
+        val relayEnabled = request.baseState.advancedSettings.ruRelayEnabled
+        val network = if (relayEnabled && request.baseState.isAuthenticated &&
+            request.baseState.connectionState == VpnConnectionState.DISCONNECTED &&
+            request.currentDeviceId == currentDevice.id && request.currentDeviceKey == currentDevice.deviceKey
+        ) networkSignature() else null
+        val startedAt = if (network != null) android.os.SystemClock.elapsedRealtime() else 0L
+        val ruCatalog = async {
+            if (!relayEnabled) return@async null
             try {
                 ruCatalogLoader(request.token, currentDevice.id,
-                    request.currentDeviceKey.ifBlank { currentDevice.deviceKey }).foreignNodes
+                    request.currentDeviceKey.ifBlank { currentDevice.deviceKey })
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 if (error is BackendException && (error.statusCode == 401 || error.statusCode == 403)) throw error
                 // Optional route discovery must not discard the authenticated base inventory.
-                emptyList()
+                null
             }
         }
         val language = request.baseState.personalizationSettings.language
@@ -95,6 +105,7 @@ internal class BackendSyncCoordinator(
                 ),
             )
         }
+        val catalog = ruCatalog.await()
         val patch = BackendSyncPatch(
             userProfile = userProfile.await(),
             devices = mapped.devices,
@@ -106,8 +117,12 @@ internal class BackendSyncCoordinator(
                 request.previousDeviceAccessRole.ifBlank { "invited" }
             },
             androidUpdate = androidUpdate.await(),
-            ruForeignNodes = ruForeignNodes.await(),
+            ruForeignNodes = catalog?.foreignNodes.orEmpty(),
         )
+        if (catalog != null && network != null && network == networkSignature()) {
+            RecentRuRelayCatalog.remember(discovery, startedAt, network, request.token, currentDevice,
+                patch.userProfile, catalog)
+        }
 
         BackendSyncResult(
             patch = patch,

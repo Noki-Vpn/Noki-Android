@@ -37,10 +37,16 @@ class MainViewModel(
         get() = runtime.uiState
 
     internal suspend fun awaitReady() {
-        snapshotFlow { uiState.isReady && uiState.currentDestination != AppDestination.SPLASH }.first { it }
+        snapshotFlow { uiState.isReady && !uiState.settingsUnavailable && uiState.currentDestination != AppDestination.SPLASH }.first { it }
     }
 
     fun setPendingVpnStartMode(mode: VpnRuntimeMode) = runtime.setPendingVpnStartMode(mode)
+
+    internal val hasPendingVpnPermission: Boolean get() = runtime.pendingVpnStartModeState.awaitingResult
+
+    internal fun completeVpnPermission(granted: Boolean) = runtime.completeVpnPermission(granted)
+
+    fun retrySettingsLoad() = runtime.initialize()
 
     fun goBack() = runtime.goBack()
 
@@ -88,7 +94,9 @@ class MainViewModel(
             runtime.uiState.takeIf { it.isReady && it.isAuthenticated && !it.androidUpdate.isChecking }
                 ?.androidUpdate?.update
         }
-        combine(runtime.androidUpdateCoordinator.observeDownloads(), offeredUpdate) { work, update -> work to update }
+        combine(runtime.androidUpdateCoordinator.observeDownloads(), offeredUpdate) { items, update ->
+            runtime.androidUpdateCoordinator.matchingDownload(items, update) to update
+        }
             .collect { (work, update) ->
                 val attempt = runtime.authSessionCoordinator.attempt() ?: return@collect
                 if (update == null) return@collect
@@ -240,7 +248,9 @@ class MainViewModel(
 
     fun refreshServers() = runtime.refreshServers()
 
-    fun refreshServerStats() = runtime.refreshServerStats()
+    fun refreshServerStats() {
+        if (uiState.isReady && !uiState.settingsUnavailable) runtime.refreshServerStats()
+    }
 
     fun refreshOfflineStats() = runtime.refreshOfflineStats()
 
@@ -367,6 +377,10 @@ class MainViewModel(
 
     fun refreshAppNotificationHistoryState() = runtime.refreshAppNotificationHistoryState()
 
+    fun refreshInstalledAppsIfVisible() {
+        if (uiState.isReady && uiState.currentDestination == AppDestination.APP_FILTER) runtime.ensureInstalledAppsLoaded()
+    }
+
     internal fun handleAppNotificationAction(action: String?, nonce: String?) = runtime.handleAppNotificationAction(action, nonce)
 
     fun openAppNotificationHistory() = runtime.openAppNotificationHistory()
@@ -389,7 +403,14 @@ class MainViewModel(
         runtimeMode: VpnRuntimeMode = uiState.vpnRuntimeMode,
         latencyMs: Int? = null,
         nokiNvCarrier: String = "",
-    ) = runtime.updateConnectionState(state, reason, connectedAtMillis, runtimeMode, latencyMs, nokiNvCarrier)
+        tunPresent: Boolean = state == VpnConnectionState.CONNECTED,
+        blockingTunnel: Boolean = false,
+        isSnapshot: Boolean = false,
+        publicationRevision: Long,
+    ) = runtime.updateConnectionState(
+        state, reason, connectedAtMillis, runtimeMode, latencyMs, nokiNvCarrier,
+        tunPresent, blockingTunnel, isSnapshot, publicationRevision,
+    )
 
     fun getVpnPermissionIntent(context: Context): Intent? = runtime.getVpnPermissionIntent(context)
 

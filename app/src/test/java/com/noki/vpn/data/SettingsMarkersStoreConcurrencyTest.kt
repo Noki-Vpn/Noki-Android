@@ -21,7 +21,7 @@ class SettingsMarkersStoreConcurrencyTest {
         val secondFailure = AtomicReference<Throwable?>()
 
         val first = Thread {
-            runCatching { firstStore.markAppNotificationsSeen(listOf("first")) }
+            runCatching { firstStore.markAppNotificationsSeen("owner", listOf("first")) }
                 .exceptionOrNull()
                 ?.let(firstFailure::set)
         }
@@ -29,7 +29,7 @@ class SettingsMarkersStoreConcurrencyTest {
         assertTrue("first caller must read the empty marker set", preferences.awaitFirstRead())
 
         val second = Thread {
-            runCatching { secondStore.markAppNotificationsSeen(listOf("second")) }
+            runCatching { secondStore.markAppNotificationsSeen("owner", listOf("second")) }
                 .exceptionOrNull()
                 ?.let(secondFailure::set)
         }
@@ -50,11 +50,11 @@ class SettingsMarkersStoreConcurrencyTest {
         assertFalse("second caller must finish", second.isAlive)
         assertNull(firstFailure.get())
         assertNull(secondFailure.get())
-        assertEquals(setOf("first", "second"), firstStore.loadSeenAppNotificationIds())
+        assertEquals(setOf("first", "second"), firstStore.loadSeenAppNotificationIds("owner"))
     }
 
     private fun coordinatedPreferences(): CoordinatedPreferences {
-        val values = mutableMapOf<String, Set<String>>()
+        val values = mutableMapOf<String, Any>()
         val lock = Any()
         val firstRead = CountDownLatch(1)
         val bothRead = CountDownLatch(1)
@@ -65,12 +65,12 @@ class SettingsMarkersStoreConcurrencyTest {
             arrayOf(SharedPreferences::class.java),
         ) { _, method, args ->
             when (method.name) {
-                "getStringSet" -> {
+                "getString" -> {
                     val value = synchronized(lock) {
                         readCount += 1
                         if (readCount == 1) firstRead.countDown()
                         if (readCount == 2) bothRead.countDown()
-                        values[args!![0] as String]?.toSet()
+                        values[args!![0] as String]
                     }
                     check(releaseReads.await(10, TimeUnit.SECONDS)) {
                         "timed out waiting for both notification-marker reads"
@@ -98,21 +98,30 @@ class SettingsMarkersStoreConcurrencyTest {
     }
 
     private fun editor(
-        values: MutableMap<String, Set<String>>,
+        values: MutableMap<String, Any>,
         lock: Any,
     ): SharedPreferences.Editor {
-        val pending = mutableMapOf<String, Set<String>>()
+        val pending = mutableMapOf<String, Any>()
+        val removed = mutableSetOf<String>()
         return Proxy.newProxyInstance(
             SharedPreferences.Editor::class.java.classLoader,
             arrayOf(SharedPreferences.Editor::class.java),
         ) { proxy, method, args ->
             when (method.name) {
+                "putString" -> {
+                    pending[args!![0] as String] = args[1] as String
+                    proxy
+                }
+                "remove" -> {
+                    removed += args!![0] as String
+                    proxy
+                }
                 "putStringSet" -> {
                     pending[args!![0] as String] = (args[1] as Set<*>).filterIsInstance<String>().toSet()
                     proxy
                 }
 
-                "apply" -> synchronized(lock) { values.putAll(pending) }
+                "apply" -> synchronized(lock) { removed.forEach { values.remove(it) }; values.putAll(pending) }
                 else -> throw UnsupportedOperationException(method.name)
             }
         } as SharedPreferences.Editor

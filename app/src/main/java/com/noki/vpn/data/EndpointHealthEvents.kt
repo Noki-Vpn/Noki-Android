@@ -178,17 +178,21 @@ class EndpointHealthEventReporter(
             return
         }
         val normalized = EndpointHealthEvents.normalized(event) ?: return
-        store.updateEndpointHealthEventQueue { queue ->
-            val latest = currentSettings(settings)
-            if (latest != null && !latest.advancedSettings.ruRelayEnabled && !latest.advancedSettings.multiHop.enabled &&
-                AppDiagnosticLogPolicy.shouldUploadAutomatically(latest.advancedSettings)) {
-                (queue + normalized).takeLast(EndpointHealthEvents.MAX_QUEUE_SIZE)
-            } else queue
+        try {
+            store.updateEndpointHealthEventQueue { queue ->
+                val latest = currentSettings(settings)
+                if (latest != null && !latest.advancedSettings.ruRelayEnabled && !latest.advancedSettings.multiHop.enabled &&
+                    AppDiagnosticLogPolicy.shouldUploadAutomatically(latest.advancedSettings)) {
+                    (queue + normalized).takeLast(EndpointHealthEvents.MAX_QUEUE_SIZE)
+                } else queue
+            }
+        } catch (_: SettingsUnavailableException) {
+            return
         }
         flush(settings)
     }
 
-    suspend fun flush(settings: StoredSettings) {
+    suspend fun flush(settings: StoredSettings): Unit = try {
         endpointHealthFlushMutex.withLock {
             val current = currentSettings(settings) ?: return@withLock
             if (!AppDiagnosticLogPolicy.shouldUploadAutomatically(current.advancedSettings)) {
@@ -220,8 +224,15 @@ class EndpointHealthEventReporter(
                 throw error
             } catch (error: BackendException) {
                 if (error.statusCode == 401) rejectedHealthTokenDigest = digest
-            } catch (_: Throwable) {}
+            } catch (_: java.io.IOException) {
+                // Retry the same batch on a later flush.
+            } catch (_: org.json.JSONException) {
+                // A malformed response cannot acknowledge this batch.
+            }
         }
+    } catch (_: SettingsUnavailableException) {
+        // Reading the batch and acknowledging it both require the original key.
+        Unit
     }
 
     suspend fun recordHeartbeatIfDue(
@@ -254,6 +265,9 @@ class EndpointHealthEventReporter(
         )
     }
 
-    private fun currentSettings(expected: StoredSettings): StoredSettings? =
+    private fun currentSettings(expected: StoredSettings): StoredSettings? = try {
         (loadSettings?.invoke() ?: expected).takeIf { it.hasSameAuthSessionAs(expected) }
+    } catch (_: SettingsUnavailableException) {
+        null
+    }
 }

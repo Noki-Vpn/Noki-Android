@@ -3,13 +3,20 @@ package com.noki.vpn.vpn
 internal interface VpnCoreRuntime {
     fun start(config: String, tunFd: Int, routingRules: AppVpnRoutingRules.Ready? = null): Boolean
 
+    // Only retained-TUN recovery explicitly admits a selected, unblocked INTERNET candidate.
+    fun startForUnderlay(config: String, tunFd: Int, routingRules: AppVpnRoutingRules.Ready?,
+                         underlay: UnderlyingNetworkSnapshot): Boolean = start(config, tunFd, routingRules)
+
     fun rebindNetwork(underlay: UnderlyingNetworkSnapshot? = null): Boolean
+
+    fun refreshNetworkMetadata(underlay: UnderlyingNetworkSnapshot): Boolean = true
 
     fun invalidateDns(): Boolean = false
 
     fun updateYoutubeEndpoint(config: String, force: Boolean = false): Boolean = false
     fun prepareYoutubeProbe(quic: Boolean): VpnReadinessProbe? = null
     fun youtubeStalledTransports(): Int = 0
+    fun tunResponseState(windowMillis: Long): Int = 0
 
     fun wake()
 

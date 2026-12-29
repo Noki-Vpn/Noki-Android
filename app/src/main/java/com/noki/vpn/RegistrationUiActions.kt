@@ -345,7 +345,7 @@ internal fun AppUiRuntime.nextRegistrationStep() {
                     uiState = uiState.copy(
                         registrationForm = latestForm.copy(
                             isLoading = false,
-                            error = AppErrorMapper.readableRegistrationCodeError(language, error),
+                            error = AppErrorMapper.readableRegistrationError(language, error),
                         ),
                     )
                 }

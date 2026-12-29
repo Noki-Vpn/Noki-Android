@@ -16,7 +16,7 @@ class IncyDeviceWorkflowTest {
 
         assertEquals("Попробуйте другое имя", AppErrorMapper.readableDeviceNameError(AppLanguage.RU, error))
         assertEquals("Try another name", AppErrorMapper.readableDeviceNameError(AppLanguage.EN, error))
-        assertEquals("Forbidden", AppErrorMapper.readableNetworkError(AppLanguage.RU, error))
+        assertEquals("Недостаточно прав для этого действия", AppErrorMapper.readableNetworkError(AppLanguage.RU, error))
     }
 
     @Test

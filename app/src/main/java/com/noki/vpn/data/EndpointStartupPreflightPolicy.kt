@@ -18,10 +18,11 @@ object EndpointStartupPreflightPolicy {
         networkKind: EndpointRankingPolicy.NetworkKind,
         nowMillis: Long,
         rotationIndex: (String) -> Int,
-        canReach: (BackendEndpointCandidate) -> Boolean,
+        canReach: (BackendEndpointCandidate) -> Boolean?,
         maxAttempts: Int? = null,
     ): Result {
         val failedCodes = mutableListOf<String>()
+        var untested: BackendEndpointCandidate? = null
         val excludedCodes = mutableSetOf<String>()
         val rotationBases = mutableMapOf<String, Int>()
         val stableRotationIndex = { rotationKey: String ->
@@ -30,6 +31,7 @@ object EndpointStartupPreflightPolicy {
         val effectiveMaxAttempts = (maxAttempts ?: defaultMaxAttempts(candidates)).coerceAtLeast(0)
         var attempts = 0
         while (attempts < effectiveMaxAttempts) {
+            if (Thread.currentThread().isInterrupted) throw kotlinx.coroutines.CancellationException("preflight cancelled")
             val selection = EndpointRankingPolicy.select(
                 candidates = candidates,
                 health = health,
@@ -46,19 +48,20 @@ object EndpointStartupPreflightPolicy {
                     hasReachablePrecheck = false,
                 )
             }
-            if (canReach(selection.candidate)) {
-                return Result(
+            when (canReach(selection.candidate)) {
+                true -> return Result(
                     selected = selection.candidate,
                     failedTcpCodes = failedCodes,
                     hasReachablePrecheck = true,
                 )
+                false -> failedCodes += selection.candidate.code
+                null -> if (untested == null) untested = selection.candidate
             }
-            failedCodes += selection.candidate.code
             excludedCodes += selection.candidate.code
         }
 
         return Result(
-            selected = null,
+            selected = untested,
             failedTcpCodes = failedCodes,
             hasReachablePrecheck = false,
         )

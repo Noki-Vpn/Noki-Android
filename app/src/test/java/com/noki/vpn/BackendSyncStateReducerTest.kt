@@ -25,7 +25,9 @@ class BackendSyncStateReducerTest {
         val forced = updateInfo(versionCode = 78).copy(isForced = true)
         for (required in listOf(AndroidUpdateUiState(isRequired = true), AndroidUpdateUiState(update = forced))) {
             val latest = AppUiState(androidUpdate = required, dialog = AppDialog.AccessDenied)
-            val refreshed = BackendSyncStateReducer.apply(latest, backendPatch(AndroidUpdateUiState()))
+            val refreshed = BackendSyncStateReducer.apply(
+                latest, backendPatch(AndroidUpdateUiState()), requested = AppUiState(),
+            )
             assertTrue(refreshed.copy(dialog = null).androidUpdate.requiresUpdate)
             assertTrue(AndroidUpdateUiState(error = "offline").retainRequirement(refreshed.androidUpdate).requiresUpdate)
         }
@@ -33,6 +35,35 @@ class BackendSyncStateReducerTest {
         val startup = BackendSyncStateReducer.apply(busy, backendPatch(AndroidUpdateUiState(update = forced)))
         assertTrue(startup.androidUpdate.requiresUpdate)
         assertFalse(AndroidUpdateUiState(update = forced.copy(isForced = false)).requiresUpdate)
+    }
+
+    @Test
+    fun currentPolicyCanWithdrawMandatoryEvenWithAReadyOrDownloadingApk() {
+        val optional = updateInfo(versionCode = 78)
+        val forced = optional.copy(isForced = true)
+        for (downloading in listOf(true, false)) {
+            val current = AndroidUpdateUiState(update = forced, isRequired = true,
+                isDownloading = downloading, isReadyToInstall = !downloading)
+            val latest = AppUiState(androidUpdate = current)
+            val reclassified = BackendSyncStateReducer.apply(
+                latest, backendPatch(AndroidUpdateUiState(update = optional)),
+            )
+            assertEquals(current.copy(update = optional, isRequired = false), reclassified.androidUpdate)
+            assertFalse(reclassified.androidUpdate.requiresUpdate)
+            val withdrawn = BackendSyncStateReducer.apply(latest, backendPatch(AndroidUpdateUiState()))
+            assertFalse(withdrawn.androidUpdate.requiresUpdate)
+            assertFalse(withdrawn.isAndroidUpdateAvailable)
+            assertFalse(withdrawn.androidUpdate.isDownloading)
+            assertFalse(withdrawn.androidUpdate.isReadyToInstall)
+            val stale = BackendSyncStateReducer.apply(
+                latest, backendPatch(AndroidUpdateUiState()), preserveAndroidUpdate = true,
+            )
+            assertEquals(current, stale.androidUpdate)
+            val staleForced = BackendSyncStateReducer.apply(
+                withdrawn, backendPatch(current), preserveAndroidUpdate = true,
+            )
+            assertFalse(staleForced.androidUpdate.requiresUpdate)
+        }
     }
 
     @Test
@@ -184,7 +215,7 @@ class BackendSyncStateReducerTest {
     }
 
     @Test
-    fun activeUpdateDownloadWinsOverBackendPatch() {
+    fun newerBackendOfferSupersedesActiveOlderUpdateDownload() {
         val activeDownload = AndroidUpdateUiState(
             isDownloading = true,
             currentVersionName = "0.9.76",
@@ -202,8 +233,19 @@ class BackendSyncStateReducerTest {
             patch = patch,
         )
 
-        assertEquals(activeDownload, result.androidUpdate)
+        assertEquals(patch.androidUpdate, result.androidUpdate)
+        assertFalse(result.androidUpdate.isDownloading)
         assertTrue(result.isAndroidUpdateAvailable)
+    }
+
+    @Test
+    fun activeDownloadWinsOverBackendPatchForSameOrOlderOffer() {
+        val active = AndroidUpdateUiState(isDownloading = true, update = updateInfo(versionCode = 78))
+        for (code in listOf(77L, 78L)) {
+            val patch = backendPatch(androidUpdate = AndroidUpdateUiState(update = updateInfo(versionCode = code)))
+            val result = BackendSyncStateReducer.apply(latest = AppUiState(androidUpdate = active), patch = patch)
+            assertEquals(active, result.androidUpdate)
+        }
     }
 
     @Test

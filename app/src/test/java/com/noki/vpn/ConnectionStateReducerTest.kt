@@ -10,6 +10,68 @@ import org.junit.Test
 
 class ConnectionStateReducerTest {
     @Test
+    fun stateResyncAndLatencySamplesDoNotCreateConnectionEvents() {
+        val connecting = AppUiState(connectionState = VpnConnectionState.CONNECTING)
+        val observed = ConnectionStateReducer.reduce(connecting, VpnConnectionState.CONNECTED,
+            ConnectionReason.Unknown(""), 100L, 200L, emptyList(), "", 35, isSnapshot = true
+        ) as ConnectionStateReducer.Transition.Normal
+        assertEquals(null, observed.logAction)
+        val sample = ConnectionStateReducer.reduce(observed.state, VpnConnectionState.CONNECTED,
+            ConnectionReason.Unknown(""), 100L, 300L, emptyList(), "", 40
+        ) as ConnectionStateReducer.Transition.Normal
+        assertEquals(40, sample.state.connectionLatencyMs)
+        assertEquals(null, sample.logAction)
+        val actual = ConnectionStateReducer.reduce(connecting, VpnConnectionState.CONNECTED,
+            ConnectionReason.Unknown(""), 100L, 200L, emptyList(), "", 35
+        ) as ConnectionStateReducer.Transition.Normal
+        assertEquals("connect_success", actual.logAction?.message)
+    }
+
+    @Test
+    fun retainedTunnelIsStoppableButNotReportedConnected() {
+        val failed = ConnectionStateReducer.reduce(
+            AppUiState(connectionState = VpnConnectionState.CONNECTED), VpnConnectionState.FAILED,
+            ConnectionReason.Unknown("underlay_unavailable"), null, 100L, emptyList(), "",
+            tunPresent = true, blockingTunnel = true,
+        ) as ConnectionStateReducer.Transition.Normal
+        assertEquals(ConnectionStateReducer.RuntimeAction.None, failed.runtimeAction)
+        val retained = failed.state
+        assertTrue(retained.hasOwnedVpnSession)
+        assertTrue(!retained.isVpnConnected)
+        assertEquals("Traffic blocked", com.noki.vpn.ui.homeConnectionStatusLabel(
+            AppLanguage.EN, retained.connectionState, "", retained.tunPresent, retained.blockingTunnel))
+        assertTrue(!com.noki.vpn.vpn.NetworkCapabilityPolicy.hasCompetingVpn(true, retained.connectionState, retained.tunPresent))
+        val observed = observedVpnState(VpnConnectionState.CONNECTED, tunPresent = false)
+        assertEquals(VpnConnectionState.CONNECTING, observed)
+        val reconnecting = retained.copy(connectionState = observed, tunPresent = false, blockingTunnel = false)
+        assertTrue(reconnecting.hasOwnedVpnSession)
+        assertTrue(!reconnecting.isVpnConnected)
+        assertEquals("Connecting", com.noki.vpn.ui.homeConnectionStatusLabel(
+            AppLanguage.EN, reconnecting.connectionState, "", reconnecting.tunPresent, reconnecting.blockingTunnel))
+        for (state in listOf(VpnConnectionState.CONNECTING, VpnConnectionState.CONNECTED)) {
+            assertEquals("Подключение", com.noki.vpn.ui.homeConnectionStatusLabel(
+                AppLanguage.RU, state, "", tunPresent = false))
+        }
+        assertEquals("Нет ответа от сервера", com.noki.vpn.ui.homeConnectionStatusLabel(
+            AppLanguage.RU, VpnConnectionState.FAILED, "Нет ответа от сервера", tunPresent = true))
+        assertTrue(com.noki.vpn.vpn.NetworkCapabilityPolicy.hasCompetingVpn(true, VpnConnectionState.FAILED, false))
+    }
+
+    @Test
+    fun notificationPollingHasOneOwnerAndCoalescesHandoff() {
+        assertTrue(serviceOwnsNotificationPolling(VpnConnectionState.CONNECTED, com.noki.vpn.vpn.VpnRuntimeMode.ACCOUNT))
+        assertTrue(!serviceOwnsNotificationPolling(VpnConnectionState.CONNECTING, com.noki.vpn.vpn.VpnRuntimeMode.ACCOUNT))
+        assertTrue(!serviceOwnsNotificationPolling(VpnConnectionState.CONNECTED, com.noki.vpn.vpn.VpnRuntimeMode.AUTH_TEMP))
+        val throttle = NotificationPollThrottle()
+        val session = "user" to "device"
+        assertTrue(throttle.canPoll(session, 1000L))
+        throttle.onSuccess(session, 1000L)
+        assertTrue(!throttle.canPoll(session, 1001L))
+        assertTrue(throttle.canPoll(session, 61_000L))
+        assertTrue(throttle.canPoll("other" to "device", 1001L))
+    }
+
+    @Test
     fun tunnelLatencyFollowsConnectedServiceSnapshotsAndClearsOnEveryOtherState() {
         val coordinator = ConnectionUiCoordinator()
         val current = AppUiState(connectionState = VpnConnectionState.CONNECTED, connectionLatencyMs = 39)
@@ -89,6 +151,19 @@ class ConnectionStateReducerTest {
     }
 
     @Test
+    fun removedPinnedServerSuggestsExplicitReselection() {
+        val result = ConnectionStateReducer.reduce(
+            current = AppUiState(personalizationSettings = PersonalizationSettings(language = AppLanguage.RU)),
+            state = VpnConnectionState.FAILED,
+            reason = ConnectionReason.Unknown("pinned_server_unavailable"),
+            connectedAtMillis = null, nowMillis = 1L, dailyStats = emptyList(), endpointRating = "",
+        ) as ConnectionStateReducer.Transition.Normal
+
+        assertEquals("Выбранный сервер недоступен. Выберите другой сервер или «Автовыбор».", result.state.inlineMessage)
+        assertEquals("pinned_server_unavailable", result.logAction?.details)
+    }
+
+    @Test
     fun ruExitProbeFailureIsReadableWithoutLosingDiagnosticCode() {
         val result = ConnectionStateReducer.reduce(
             current = AppUiState(personalizationSettings = PersonalizationSettings(language = AppLanguage.RU)),
@@ -97,8 +172,8 @@ class ConnectionStateReducerTest {
             connectedAtMillis = null, nowMillis = 1L, dailyStats = emptyList(), endpointRating = "",
         ) as ConnectionStateReducer.Transition.Normal
 
-        assertEquals("Нет связи с выходом", result.state.connectionReason)
-        assertEquals("RU-реле подключено, но выходная нода недоступна", result.state.inlineMessage)
+        assertEquals("Сервер за RU-реле недоступен", result.state.connectionReason)
+        assertEquals("RU-реле подключено. Выберите другой сервер VPN.", result.state.inlineMessage)
         assertEquals("ru_wireguard_exit_probe_failed", result.logAction?.details)
     }
 
@@ -142,8 +217,8 @@ class ConnectionStateReducerTest {
         assertTrue(transition is ConnectionStateReducer.Transition.Normal)
         val normal = transition as ConnectionStateReducer.Transition.Normal
         assertEquals(null, normal.state.connectedAtMillis)
-        assertEquals("Core start error", normal.state.connectionReason)
-        assertEquals("Failed to start VPN runtime", normal.state.inlineMessage)
+        assertEquals("VPN could not start", normal.state.connectionReason)
+        assertEquals("Could not start the VPN. Restart Noki and try again.", normal.state.inlineMessage)
         assertEquals(ConnectionStateReducer.RuntimeAction.Clear, normal.runtimeAction)
         assertEquals("connect_fail", normal.logAction?.message)
         assertEquals("core_start_error", normal.logAction?.errorType)
@@ -174,8 +249,8 @@ class ConnectionStateReducerTest {
         ) as ConnectionStateReducer.Transition.Normal
 
         assertEquals(VpnConnectionState.FAILED, cleanup.state.connectionState)
-        assertEquals("Core start error", cleanup.state.connectionReason)
-        assertEquals("Failed to start VPN runtime", cleanup.state.inlineMessage)
+        assertEquals("VPN could not start", cleanup.state.connectionReason)
+        assertEquals("Could not start the VPN. Restart Noki and try again.", cleanup.state.inlineMessage)
         assertEquals(ConnectionStateReducer.RuntimeAction.Clear, cleanup.runtimeAction)
         assertEquals(null, cleanup.logAction)
     }

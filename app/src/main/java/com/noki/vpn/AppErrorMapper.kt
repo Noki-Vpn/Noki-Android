@@ -1,8 +1,12 @@
 package com.noki.vpn
 
 import com.noki.vpn.data.AppLanguage
+import com.noki.vpn.data.AuthRefreshRejectedException
 import com.noki.vpn.data.BackendException
+import com.noki.vpn.data.PinnedServerUnavailableException
+import com.noki.vpn.data.SettingsUnavailableException
 import java.io.IOException
+import java.net.SocketTimeoutException
 
 object AppErrorMapper {
     fun readableErrorType(error: Throwable): String {
@@ -19,8 +23,8 @@ object AppErrorMapper {
     ): String {
         return when (error) {
             is BackendException -> when (error.statusCode) {
-                401 -> tr(language, "Неверный e-mail / username или пароль", "Invalid email / username or password")
-                422 -> tr(language, "Проверьте e-mail / username и пароль", "Check your email / username and password")
+                401 -> tr(language, "Неверная почта, имя пользователя или пароль", "Incorrect email, username or password")
+                422 -> tr(language, "Проверьте почту или имя пользователя и пароль", "Check your email or username and password")
                 else -> readableNetworkError(language, error)
             }
 
@@ -145,6 +149,12 @@ object AppErrorMapper {
                 error.statusCode == 401 && error.message.contains("password", ignoreCase = true) ->
                     tr(language, "Текущий пароль указан неверно", "Current password is incorrect")
 
+                error.message == "Current account email is required" || error.message == "Подтвердите текущую почту аккаунта" ->
+                    tr(language, "Сначала подтвердите текущую почту аккаунта", "Verify your current email first")
+
+                error.message == "Сначала привяжите почту к аккаунту" ->
+                    tr(language, "Сначала привяжите почту к аккаунту", "Link an email to your account first")
+
                 error.statusCode == 403 ->
                     tr(language, "Доступно только владельцу аккаунта", "Available to the account owner only")
 
@@ -167,23 +177,13 @@ object AppErrorMapper {
                 error.statusCode == 409 ->
                     tr(language, "Эти данные уже используются другим аккаунтом", "These details are already used by another account")
 
-                error.statusCode == 429 ->
-                    tr(language, "Слишком много попыток. Попробуйте позже", "Too many attempts. Try again later")
-
                 error.statusCode == 422 ->
                     readableRegistrationValidationError(language, error.message)
-
-                error.statusCode == 503 ->
-                    tr(language, "Сервис временно недоступен", "The service is temporarily unavailable")
 
                 else -> readableNetworkError(language, error)
             }
 
-            is IOException ->
-                tr(language, "Нет соединения с сервером", "Cannot reach the server")
-
-            else ->
-                tr(language, "Не удалось сохранить изменения", "Could not save the changes")
+            else -> readableNetworkError(language, error)
         }
     }
 
@@ -227,35 +227,6 @@ object AppErrorMapper {
         }
     }
 
-    fun readableRegistrationCodeError(
-        language: AppLanguage,
-        error: Throwable,
-    ): String {
-        return when (error) {
-            is BackendException -> when {
-                error.message.contains("expired", ignoreCase = true) ->
-                    tr(language, "Срок действия кода истек", "Verification code expired")
-
-                error.message.contains("Invalid verification code", ignoreCase = true) ->
-                    tr(language, "Неверный код подтверждения", "Invalid verification code")
-
-                error.statusCode == 429 ->
-                    tr(
-                        language,
-                        "Слишком много неверных попыток. Запросите новый код",
-                        "Too many invalid attempts. Request a new code",
-                    )
-
-                error.statusCode == 422 ->
-                    readableRegistrationValidationError(language, error.message)
-
-                else -> readableRegistrationError(language, error)
-            }
-
-            else -> readableRegistrationError(language, error)
-        }
-    }
-
     fun readablePasswordRecoveryError(
         language: AppLanguage,
         error: Throwable,
@@ -265,17 +236,8 @@ object AppErrorMapper {
                 error.statusCode == 404 ->
                     tr(language, "Пользователь с таким e-mail не найден", "No user found with this email")
 
-                error.statusCode == 429 ->
-                    tr(language, "Код уже отправлен недавно, попробуйте позже", "A code was sent recently, try again later")
-
                 error.statusCode == 422 ->
                     readableRegistrationValidationError(language, error.message)
-
-                error.message.contains("Invalid verification code", ignoreCase = true) ->
-                    tr(language, "Неверный код подтверждения", "Invalid verification code")
-
-                error.message.contains("expired", ignoreCase = true) ->
-                    tr(language, "Срок действия кода истек", "Verification code expired")
 
                 else -> readableNetworkError(language, error)
             }
@@ -291,7 +253,11 @@ object AppErrorMapper {
         return when (error) {
             is BackendException -> when (error.statusCode) {
                 404 -> tr(language, "Код приглашения неверный или истек", "Invite code is invalid or expired")
-                409 -> tr(language, "Достигнут лимит устройств тарифа", "Device limit reached for the plan")
+                409 -> if (error.message == "Device is already linked") {
+                    tr(language, "Устройство уже привязано", "Device is already linked")
+                } else {
+                    readableNetworkError(language, error)
+                }
                 422 -> tr(language, "Проверьте код приглашения", "Check invite code")
                 else -> readableNetworkError(language, error)
             }
@@ -311,10 +277,37 @@ object AppErrorMapper {
         language: AppLanguage,
         error: Throwable,
     ): String {
+        if (error is AuthRefreshRejectedException || error is BackendException && error.statusCode == 401) {
+            return tr(language, "Сессия истекла. Войдите в аккаунт снова", "Your session expired. Sign in again")
+        }
         return when (error) {
             is BackendException -> when {
                 error.statusCode == 426 && error.message == "client_update_required" ->
                     readableVpnError(language, "client_update_required")
+
+                error.message == "Verification code expired" ->
+                    tr(language, "Срок действия кода истёк. Запросите новый код", "This code has expired. Request a new code")
+
+                error.message == "Invalid verification code" ->
+                    tr(language, "Неверный код. Проверьте код в последнем письме", "Incorrect code. Check the latest email")
+
+                error.message == "Too many verification attempts" ->
+                    tr(language, "Слишком много неверных попыток. Запросите новый код", "Too many invalid attempts. Request a new code")
+
+                error.message == "Verification code was sent recently" ->
+                    tr(language, "Код уже отправлен. Проверьте почту и папку «Спам»", "A code was just sent. Check your inbox and spam folder")
+
+                error.message == "SMTP is not configured" || error.message == "Failed to send verification email" ->
+                    tr(language, "Не удалось отправить письмо. Запросите код позже", "Could not send the email. Request a code later")
+
+                error.message == "Account is unavailable" ->
+                    tr(language, "Аккаунт недоступен. Обратитесь в поддержку", "Your account is unavailable. Contact support")
+
+                error.message == "Device is not available" || error.message == "Device is unavailable" ->
+                    tr(language, "Проверьте доступ этого устройства в разделе «Устройства»", "Check this device’s access in Devices")
+
+                error.message == "owner_device_required" || error.message == "Active owner device required" ->
+                    tr(language, "Доступно только владельцу аккаунта", "Available to the account owner only")
 
                 error.statusCode == 422 &&
                     error.message.trim() == "Устройство INCY с таким названием уже существует" ->
@@ -328,102 +321,180 @@ object AppErrorMapper {
                 error.message.contains("Device limit", ignoreCase = true) ->
                     tr(language, "Достигнут лимит устройств для текущего тарифа", "Device limit reached for the current plan")
 
-                error.message.contains("Missing bearer token", ignoreCase = true) ->
-                    tr(language, "Сессия истекла, войдите снова", "Session expired, please sign in again")
-
-                error.message.contains("subscription", ignoreCase = true) ->
+                error.message.equals("Active subscription required", true) || error.message.equals("active subscription is required", true) ->
                     tr(language, "Для подключения нужен активный тариф", "An active plan is required to connect")
 
-                error.message.contains("not ready", ignoreCase = true) ->
+                error.message.contains("profile is not ready", ignoreCase = true) ->
                     tr(language, "VPN-профиль еще готовится", "Your VPN profile is still being prepared")
 
-                else -> error.message
+                error.statusCode == 403 ->
+                    tr(language, "Недостаточно прав для этого действия", "You do not have permission to do this")
+
+                error.statusCode == 413 ->
+                    tr(language, "Файл слишком большой. Выберите файл поменьше", "This file is too large. Choose a smaller file")
+
+                error.statusCode == 429 ->
+                    tr(language, "Слишком много попыток. Попробуйте позже", "Too many attempts. Try again later")
+
+                error.statusCode in 500..599 ->
+                    tr(language, "Сервис временно недоступен. Попробуйте позже", "Service temporarily unavailable. Try again later") +
+                        " (HTTP-${error.statusCode})"
+
+                else -> {
+                    // The server detail can contain JSON, internal identifiers or personal data.
+                    val code = if (error.statusCode in 400..499) "HTTP-${error.statusCode}" else "APP-02"
+                    tr(language, "Не удалось выполнить запрос. Повторите попытку", "Request failed. Please try again") + " ($code)"
+                }
             }
 
+            is SettingsUnavailableException -> when (error.reason) {
+                SettingsUnavailableException.Reason.UNAVAILABLE ->
+                    tr(language, "Разблокируйте устройство и повторите попытку", "Unlock your device and try again")
+                SettingsUnavailableException.Reason.CORRUPT ->
+                    tr(language, "Не удалось прочитать настройки. Обратитесь в поддержку", "Could not read settings. Contact support")
+            }
+
+            is SocketTimeoutException ->
+                tr(language, "Сервер не ответил вовремя. Повторите попытку", "The server took too long to respond. Try again")
+
             is IOException ->
-                tr(language, "Нет соединения с сервером", "Cannot reach the server")
+                tr(language, "Нет соединения с сервером. Проверьте интернет", "Cannot reach the server. Check your internet connection")
 
             else ->
-                tr(language, "Что-то пошло не так. Попробуйте еще раз", "Something went wrong. Please try again")
+                tr(language, "Не удалось выполнить действие. Повторите попытку", "Could not complete the action. Please try again") + " (APP-01)"
         }
     }
 
-    fun readableVpnError(
-        language: AppLanguage,
-        reason: String,
-    ): String {
-        if (reason == "empty_selected_apps") {
-            return tr(language, "Не выбраны приложения", "No apps selected")
+    fun readableVpnError(language: AppLanguage, reason: String): String =
+        vpnMessage(language, reason, compact = false)
+
+    fun localizeConnectionReason(language: AppLanguage, reason: String, failed: Boolean = false): String =
+        if (!failed && reason.isBlank()) "" else vpnMessage(language, reason, compact = true)
+
+    // The service may pass raw network exceptions. Display only known messages,
+    // leaving the original reason to the diagnostic log.
+    private fun vpnMessage(language: AppLanguage, reason: String, compact: Boolean): String {
+        fun text(ru: String, en: String, detailRu: String = ru, detailEn: String = en): String =
+            if (compact) tr(language, ru, en) else tr(language, detailRu, detailEn)
+
+        if (isDeviceLimitReason(reason)) {
+            return if (compact) tr(language, "Достигнут лимит устройств", "Device limit reached")
+            else deviceLimitMessage(language)
         }
+        if (isTrafficLimitReason(reason)) return tr(language, "Трафик закончился", "Traffic limit reached")
         return when (reason) {
-            "client_update_required" -> tr(
-                language,
+            "user_stop" -> ""
+            "runtime_replacement_in_progress", "ru_entry_selection_changed" ->
+                text("Переподключение", "Reconnecting")
+            "empty_selected_apps" -> text("Не выбраны приложения", "No apps selected")
+            "client_update_required", "ru_route_version_required" -> text(
+                "Обновите Noki для подключения", "Update Noki to connect",
                 "Обновите Noki для подключения. Обновление доступно в «Безопасности».",
                 "Update Noki to connect. The update is available in Security.",
             )
-            "underlay_unavailable" -> tr(language, "Нет доступной сети. VPN восстановится автоматически.", "No network available. VPN will reconnect automatically.")
-            "permission_denied" -> tr(language, "Разрешение VPN не выдано", "VPN permission was denied")
-            "runtime_unavailable" -> tr(language, "VPN-движок недоступен", "VPN runtime is unavailable")
-            "interface_error" -> tr(language, "Не удалось создать VPN-интерфейс", "Failed to create VPN interface")
-            "core_start_error" -> tr(language, "Не удалось запустить VPN-движок", "Failed to start VPN runtime")
-            "runtime_readiness_error" -> tr(
-                language,
-                "VPN-движок запущен, но трафик через него подтвердить не удалось",
-                "VPN runtime started, but traffic through it could not be confirmed",
+            "underlay_unavailable", "underlay_none", "underlay_waiting_validation" -> text(
+                "Ожидание сети", "Waiting for network",
+                "Нет доступной сети. VPN восстановится автоматически.", "No network available. VPN will reconnect automatically.",
             )
-            "ru_wireguard_exit_probe_failed" -> tr(
-                language, "RU-реле подключено, но выходная нода недоступна",
-                "RU relay connected, but the exit node is unreachable",
+            "underlay_access_blocked" -> text(
+                "Нет доступа к сети", "Network access blocked",
+                "Проверьте, разрешён ли Noki доступ к интернету в настройках Android.",
+                "Check that Android allows Noki to access the internet.",
             )
-            "ru_multihop_conflict" -> com.noki.vpn.ui.multiHopUnavailableText(language)
-            "entry_route_unavailable" -> tr(language, "Выбранный маршрут недоступен", "The selected route is unavailable")
-            "entry_route_not_confirmed" -> tr(language, "Входная нода не подтвердила маршрут", "The entry node did not confirm the route")
-            "rules_error" -> tr(language, "Не удалось применить правила приложений", "Failed to apply app rules")
-            "app_owner_check_unavailable" -> tr(
-                language, "Фильтр по приложениям требует Android 10 или новее",
-                "App filtering requires Android 10 or later",
+            "permission_denied" -> text(
+                "Нужно разрешение на VPN", "VPN permission needed",
+                "Нажмите кнопку подключения и разрешите Android создать VPN.",
+                "Tap Connect and allow Android to set up the VPN.",
             )
-            "temporary_vpn_limit" -> tr(
-                language,
-                "Лимит временных подключений исчерпан",
-                "Temporary connection limit reached",
+            "auth_required", "account_changed", "Device identity mismatch", "Device identity required",
+            "Device is not registered", "Device is not active for this account", "Missing authentication token" ->
+                text("Войдите в Noki заново", "Sign in to Noki again")
+            "settings_unavailable" -> text(
+                "Настройки недоступны", "Settings unavailable",
+                "Не удалось прочитать настройки. Разблокируйте устройство и откройте Noki снова.",
+                "Could not read your settings. Unlock your device and reopen Noki.",
             )
-            else -> tr(language, "Подключение не удалось", "Connection failed")
-        }
-    }
-
-    fun localizeConnectionReason(
-        language: AppLanguage,
-        reason: String,
-    ): String {
-        if (reason.isBlank()) return ""
-        if (reason == "empty_selected_apps") {
-            return tr(language, "Не выбраны приложения", "No apps selected")
-        }
-        return when (reason) {
-            "client_update_required" -> tr(language, "Обновите Noki для подключения", "Update Noki to connect")
-            "underlay_unavailable" -> tr(language, "Ожидание сети", "Waiting for network")
-            "permission_denied" -> tr(language, "Разрешение не выдано", "Permission denied")
-            "temporary_vpn_limit" -> tr(
-                language,
-                "Лимит временных подключений исчерпан",
-                "Temporary connection limit reached",
+            "runtime_unavailable", "core_start_error", "ru_wireguard_runtime_start_failed" -> text(
+                "Не удалось запустить VPN", "VPN could not start",
+                "Не удалось запустить VPN. Перезапустите Noki и попробуйте ещё раз.",
+                "Could not start the VPN. Restart Noki and try again.",
             )
-            "runtime_unavailable" -> tr(language, "Движок недоступен", "Runtime unavailable")
-            "interface_error" -> tr(language, "Ошибка интерфейса", "Interface error")
-            "core_start_error" -> tr(language, "Ошибка запуска ядра", "Core start error")
-            "runtime_readiness_error" -> tr(
-                language,
-                "Ошибка проверки VPN-трафика",
-                "VPN traffic check failed",
+            "interface_error", "ru_wireguard_interface_error" -> text(
+                "Android не запустил VPN", "Android could not start the VPN",
+                "Проверьте разрешение на VPN и убедитесь, что другой VPN отключён.",
+                "Check your VPN permission and make sure no other VPN is running.",
             )
-            "ru_wireguard_exit_probe_failed" -> tr(
-                language, "Нет связи с выходом", "Exit unreachable",
+            "runtime_readiness_error", "runtime_readiness_probe_failed" -> text(
+                "Нет ответа через VPN", "No response through VPN",
+                "Не удалось проверить соединение через VPN. Проверьте сеть или выберите другой сервер.",
+                "Could not verify the VPN connection. Check your network or choose another server.",
             )
-            "ru_multihop_conflict" -> readableVpnError(language, reason)
-            "rules_error" -> tr(language, "Ошибка правил", "Rules error")
-            "app_owner_check_unavailable" -> readableVpnError(language, reason)
-            else -> reason
+            "underlay_recovery_exhausted", "watchdog_recovery_exhausted", "watchdog_recovery_exhausted_lockdown",
+            "watchdog_recovery_attempts_exhausted", "transition_error" -> text(
+                "Соединение с VPN потеряно", "VPN connection lost",
+                "Связь с VPN прервалась. Проверьте интернет и подключитесь снова.",
+                "The VPN connection was lost. Check your internet connection and reconnect.",
+            )
+            "profile_prepare_error", "unusable_profile", "vpn_preparation_timeout" -> text(
+                "Не удалось подготовить VPN", "Could not prepare the VPN",
+                "Не удалось получить настройки VPN. Проверьте интернет и попробуйте ещё раз.",
+                "Could not load VPN settings. Check your internet connection and try again.",
+            )
+            "selection_changed" -> text("Выбор сервера изменился", "Server selection changed",
+                "Сервер изменился во время подключения. Подключитесь снова.",
+                "Your server changed during setup. Please reconnect.")
+            "ru_wireguard_exit_probe_failed" -> text(
+                "Сервер за RU-реле недоступен", "Server beyond RU relay unavailable",
+                "RU-реле подключено. Выберите другой сервер VPN.", "RU relay connected. Choose another VPN server.",
+            )
+            "ru_multihop_conflict" -> if (compact) tr(language, "RU-реле несовместимо с MultiHop", "RU relay conflicts with MultiHop")
+                else com.noki.vpn.ui.multiHopUnavailableText(language)
+            "ru_location_not_allowed" -> text("Локация недоступна с RU-реле", "Location unavailable via RU relay",
+                "Выберите другую локацию для подключения через RU-реле.", "Choose another location for the RU relay.")
+            "ru_wireguard_session_timeout" -> text("RU-реле не ответило", "RU relay timed out",
+                "RU-реле не ответило вовремя. Проверьте интернет и попробуйте ещё раз.",
+                "The RU relay did not respond in time. Check your internet connection and try again.")
+            "ru_wireguard_authorization_revoked", "ru_entry_credential_expired", "ru_entry_expired",
+            "ru_entry_key_unavailable", "ru_wireguard_key_unavailable", "ru_session_closed",
+            "ru_entry_lease_changed", "ru_wireguard_session_changed", "ru_entry_renewal_identity_changed",
+            "RU session not found" -> text("Доступ к RU-реле изменился", "RU relay access changed",
+                "Подключитесь снова, чтобы обновить доступ к RU-реле.", "Reconnect to renew access to the RU relay.")
+            "ru_wireguard_prepare_failed", "ru_wireguard_session_unavailable", "ru_wireguard_selection_invalid",
+            "ru_entry_unavailable", "ru_relay_pair_unavailable", "ru_catalog_incomplete",
+            "ru_session_policy_incomplete", "ru_session_reservation_incomplete" -> text(
+                "RU-реле недоступно", "RU relay unavailable",
+                "Не удалось подключиться через RU-реле. Повторите попытку позже.",
+                "Could not connect through the RU relay. Try again later.",
+            )
+            "entry_route_unavailable", "entry_route_not_confirmed", "entry_route_recheck_failed",
+            "entry_route_exit_rejected", "entry_route_no_handshake", "MultiHop route unavailable" -> text(
+                "Выбранный маршрут недоступен", "Selected route unavailable",
+                "Не удалось подключиться по выбранному маршруту. Выберите другой сервер.",
+                "Could not connect through the selected route. Choose another server.",
+            )
+            PinnedServerUnavailableException.CODE, "Exit node unavailable", "Selected server is offline",
+            "Server not found", "Location not found" -> text(
+                "Выбранный сервер недоступен", "Selected server unavailable",
+                "Выбранный сервер недоступен. Выберите другой сервер или «Автовыбор».",
+                "The selected server is unavailable. Choose another server or Auto.",
+            )
+            "runtime_config_invalid", "domain_regexp_invalid" -> text("Проверьте настройки VPN", "Check VPN settings",
+                "Не удалось применить настройки VPN. Проверьте правила для сайтов.",
+                "Could not apply VPN settings. Check your website rules.")
+            "rules_error" -> text("Проверьте список приложений", "Check your app list",
+                "Не удалось применить правила VPN. Проверьте выбранные приложения.",
+                "Could not apply VPN rules. Check the apps you selected.")
+            "app_owner_check_unavailable" -> text("Для фильтра нужен Android 10+", "App filtering needs Android 10+",
+                "Фильтр по приложениям требует Android 10 или новее.", "App filtering requires Android 10 or later.")
+            "temporary_vpn_limit" -> text("Лимит временных подключений", "Temporary connection limit reached",
+                "Лимит временных подключений исчерпан. Попробуйте позже.",
+                "Temporary connection limit reached. Try again later.")
+            "temporary_vpn_prepare_error" -> text("Временный VPN недоступен", "Temporary VPN unavailable",
+                "Не удалось запустить временный VPN. Проверьте интернет и попробуйте ещё раз.",
+                "Could not start the temporary VPN. Check your internet connection and try again.")
+            else -> text("Ошибка VPN (VPN-01)", "VPN error (VPN-01)",
+                "Не удалось подключиться. Если ошибка повторится, сообщите поддержке код VPN-01.",
+                "Could not connect. If this happens again, give support the code VPN-01.")
         }
     }
 

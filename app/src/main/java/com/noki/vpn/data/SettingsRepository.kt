@@ -9,7 +9,6 @@ import androidx.core.content.edit
 import com.noki.vpn.FcmRegistrationStatePolicy
 import org.json.JSONObject
 import org.json.JSONArray
-import java.security.MessageDigest
 import java.security.SecureRandom
 import java.time.Instant
 
@@ -45,6 +44,9 @@ private data class AuthSettingsTransition(
 class SettingsRepository(private val context: Context) : VpnSessionStore, EndpointHealthEventStore,
     AtomicAuthSettingsStore, TemporaryVpnLeaseStore, PendingLogoutRevocationStore {
     private val preferences = context.getSharedPreferences(SETTINGS_PREFERENCES_NAME, Context.MODE_PRIVATE)
+    private val appLogBuffer = synchronized(APP_LOG_BUFFERS) {
+        APP_LOG_BUFFERS.getOrPut(preferences) { AppLogBuffer() }
+    }
     private val settingsCodec = StoredSettingsCodec(::defaultSettings)
     private val cipher = SettingsCipher()
     private val markersStore = SettingsMarkersStore(preferences, ::appVersionCode)
@@ -68,7 +70,10 @@ class SettingsRepository(private val context: Context) : VpnSessionStore, Endpoi
 
     internal fun vpnRunRequested() = markersStore.vpnRunRequested()
 
-    internal fun setVpnRunRequested(requested: Boolean) = markersStore.setVpnRunRequested(requested)
+    internal fun setVpnRunRequested(requested: Boolean) {
+        if (!requested) RecentRuRelayCatalog.invalidate()
+        markersStore.setVpnRunRequested(requested)
+    }
 
     fun claimFreeTrialNotification(userId: String) = markersStore.claimFreeTrialNotification(userId)
 
@@ -316,6 +321,9 @@ class SettingsRepository(private val context: Context) : VpnSessionStore, Endpoi
         }
     }
 
+    internal fun hasPendingLogoutRevocations(): Boolean =
+        preferences.contains(KEY_PENDING_LOGOUT_REVOCATIONS_ENCRYPTED)
+
     override fun loadPendingLogoutRevocations(): List<String> =
         synchronized(PENDING_LOGOUT_REVOCATION_LOCK) {
             loadPendingLogoutRevocationsLocked()
@@ -339,11 +347,14 @@ class SettingsRepository(private val context: Context) : VpnSessionStore, Endpoi
         }
     }
 
+    private fun pendingLogoutCiphertext(): String? = try {
+        preferences.getString(KEY_PENDING_LOGOUT_REVOCATIONS_ENCRYPTED, null)
+    } catch (_: ClassCastException) {
+        throw SettingsUnavailableException(SettingsUnavailableException.Reason.CORRUPT)
+    }
+
     private fun loadPendingLogoutRevocationsLocked(): List<String> =
-        PendingLogoutRevocationCodec.decode(
-            preferences.getString(KEY_PENDING_LOGOUT_REVOCATIONS_ENCRYPTED, null)
-                ?.let(cipher::decrypt),
-        )
+        PendingLogoutRevocationCodec.decode(pendingLogoutCiphertext()?.let(cipher::decryptExisting))
 
     fun loadDailyStats(): List<DailyStats> {
         return synchronized(STATS_LOCK) {
@@ -398,6 +409,8 @@ class SettingsRepository(private val context: Context) : VpnSessionStore, Endpoi
         }
     }
 
+    internal fun appLogGeneration(): Long = appLogBuffer.generation()
+
     fun recordAppLog(
         category: String,
         level: String = "info",
@@ -408,7 +421,9 @@ class SettingsRepository(private val context: Context) : VpnSessionStore, Endpoi
         apiResponseTimeMs: Long? = null,
         connectionSuccess: Boolean? = null,
         endpointRating: String? = null,
+        expectedGeneration: Long = appLogGeneration(),
     ) {
+        if (expectedGeneration != appLogGeneration()) return
         if (com.noki.vpn.BuildConfig.DIAGNOSTIC_LOGGING) {
             // Only structured event codes; never emit details, credentials or destinations.
             val eventCode = message.takeIf { it.matches(Regex("[a-z][a-z0-9_]{0,95}")) }
@@ -416,39 +431,63 @@ class SettingsRepository(private val context: Context) : VpnSessionStore, Endpoi
                 android.util.Log.i("NokiDiagnostic", "event=$eventCode; api_ms=${apiResponseTimeMs ?: -1}")
             }
         }
-        if (!AppDiagnosticLogPolicy.shouldStoreAppLog(load().advancedSettings)) return
+        val safeLevel = level.take(32).ifBlank { "info" }
+        val schedule = appLogBuffer.enqueue(AppLogEntry(
+            timestamp = Instant.now().toString(),
+            level = safeLevel,
+            category = category.take(64).ifBlank { "app" },
+            message = message.takeIf { it.length <= 8192 } ?: "oversized_log_field_omitted",
+            details = details?.takeIf { it.length <= 8192 },
+            errorType = errorType?.takeIf { it.length <= 1024 }
+                ?: message.takeIf { it.length <= 1024 && safeLevel.equals("error", ignoreCase = true) },
+            serverCountry = serverCountry?.takeIf { it.length <= 1024 },
+            apiResponseTimeMs = apiResponseTimeMs?.coerceAtLeast(0L),
+            connectionSuccess = connectionSuccess,
+            endpointRating = endpointRating?.takeIf { it.length <= 8192 },
+        ), expectedGeneration)
+        if (schedule) APP_LOG_WRITER.schedule(
+            { runCatching { flushAppLogs() } }, 250L, java.util.concurrent.TimeUnit.MILLISECONDS,
+        )
+    }
+
+    private fun flushAppLogs() {
+        val generation = appLogBuffer.generation()
+        // Read consent before taking LOGS_LOCK. Authentication changes take
+        // SETTINGS_LOCK then LOGS_LOCK, never the reverse.
+        val allowed = runCatching { AppDiagnosticLogPolicy.shouldStoreAppLog(load().advancedSettings) }.getOrDefault(false)
         synchronized(LOGS_LOCK) {
-            val logs = loadAppLogsLocked().toMutableList()
-            val safeLevel = level.take(32).ifBlank { "info" }
-            logs += AppLogEntry(
-                timestamp = Instant.now().toString(),
-                level = safeLevel,
-                category = category.take(64).ifBlank { "app" },
-                message = AppDiagnosticRedactor.redact(message).take(512),
-                details = AppDiagnosticRedactor.redactNullable(details)?.take(2048),
-                appVersion = appVersionLabel(),
-                androidVersion = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
-                deviceModel = deviceModelLabel(),
-                errorType = AppDiagnosticRedactor.redactNullable(errorType)?.take(128)
-                    ?: AppDiagnosticRedactor.redact(message).takeIf { safeLevel.equals("error", ignoreCase = true) }?.take(128),
-                serverCountry = AppDiagnosticRedactor.redactNullable(serverCountry)?.take(128),
-                apiResponseTimeMs = apiResponseTimeMs?.coerceAtLeast(0L),
-                connectionSuccess = connectionSuccess,
-                endpointRating = AppDiagnosticRedactor.redactNullable(endpointRating)?.take(4096),
-            )
-            saveAppLogsLocked(pruneAppLogs(logs))
+            val batch = appLogBuffer.drain(generation)
+            if (!allowed || batch.isEmpty()) return
+            val version = appVersionLabel()
+            val androidVersion = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
+            val model = deviceModelLabel()
+            val safe = batch.map { entry ->
+                redactAppLogEntry(entry).let { redacted ->
+                    redacted.copy(
+                        message = redacted.message.take(512),
+                        details = redacted.details?.take(2048),
+                        errorType = redacted.errorType?.take(128),
+                        serverCountry = redacted.serverCountry?.take(128),
+                        endpointRating = redacted.endpointRating?.take(4096),
+                        appVersion = version,
+                        androidVersion = androidVersion,
+                        deviceModel = model,
+                    )
+                }
+            }
+            saveAppLogsLocked(pruneAppLogs(loadAppLogsLocked() + safe))
         }
     }
 
     fun loadAppLogs(): List<AppLogEntry> {
-        return synchronized(LOGS_LOCK) {
-            loadAppLogsLocked()
-        }
+        flushAppLogs()
+        return synchronized(LOGS_LOCK) { loadAppLogsLocked() }
     }
 
     fun enqueueVpnIncident(incident: VpnIncidentReport, expected: StoredSettings = load()) = synchronized(SETTINGS_LOCK) {
         val current = loadSettingsLocked()
         if (current.hasSameAuthSessionAs(expected) &&
+            current.userProfile.backendUserId == expected.userProfile.backendUserId &&
             AppDiagnosticLogPolicy.shouldUploadAutomatically(current.advancedSettings)
         ) saveVpnIncidentsLocked(loadVpnIncidentsLocked().filterNot { it.id == incident.id } + incident)
     }
@@ -463,14 +502,43 @@ class SettingsRepository(private val context: Context) : VpnSessionStore, Endpoi
 
     fun clearAppLogs() {
         synchronized(LOGS_LOCK) {
-            preferences.edit {
-                remove(KEY_APP_LOGS_ENCRYPTED)
-                remove(KEY_APP_LOGS)
-            }
+            preferences.edit { clearAppLogScope(this) }
         }
     }
 
+    private fun clearAppLogScope(editor: android.content.SharedPreferences.Editor) {
+        appLogBuffer.invalidate()
+        editor.remove(KEY_APP_LOGS_ENCRYPTED).remove(KEY_APP_LOGS)
+            .putInt(KEY_APP_LOG_SCOPE_VERSION, 1)
+    }
+
     fun exportAppLogs(): String = AppLogStore.export(loadAppLogs())
+
+    internal fun exportAppLogsFor(token: String, manual: Boolean): String? {
+        flushAppLogs()
+        return synchronized(SETTINGS_LOCK) {
+            val current = loadSettingsLocked()
+            if (!current.isAuthenticated || current.backendAccessToken != token ||
+                (if (manual) !AppDiagnosticLogPolicy.shouldStoreAppLog(current.advancedSettings)
+                 else !AppDiagnosticLogPolicy.shouldUploadAutomatically(current.advancedSettings))
+            ) return@synchronized null
+            synchronized(LOGS_LOCK) { AppLogStore.export(loadAppLogsLocked(), automatic = !manual) }
+        }
+    }
+
+    internal fun mayUploadAppLogsFor(token: String, manual: Boolean): Boolean = synchronized(SETTINGS_LOCK) {
+        val current = loadSettingsLocked()
+        current.isAuthenticated && current.backendAccessToken == token &&
+            (if (manual) AppDiagnosticLogPolicy.shouldStoreAppLog(current.advancedSettings)
+             else AppDiagnosticLogPolicy.shouldUploadAutomatically(current.advancedSettings))
+    }
+
+    internal fun markAppLogsAutomaticallyUploadedIfCurrent(token: String) = synchronized(SETTINGS_LOCK) {
+        val current = loadSettingsLocked()
+        if (current.isAuthenticated && current.backendAccessToken == token) {
+            markersStore.markAppLogsAutomaticallyUploaded()
+        }
+    }
 
     internal fun attachCoreLogs(onLevelChanged: (String) -> Unit, onConsentChanged: () -> Unit): CoreLogStore.Capture =
         synchronized(SETTINGS_LOCK) {
@@ -564,11 +632,11 @@ class SettingsRepository(private val context: Context) : VpnSessionStore, Endpoi
     fun markAppLogsAutomaticallyUploaded() =
         markersStore.markAppLogsAutomaticallyUploaded()
 
-    fun loadSeenAppNotificationIds(): Set<String> =
-        markersStore.loadSeenAppNotificationIds()
+    internal fun loadSeenAppNotificationIds(owner: String): Set<String> =
+        markersStore.loadSeenAppNotificationIds(owner)
 
-    fun markAppNotificationsSeen(ids: Collection<String>) =
-        markersStore.markAppNotificationsSeen(ids)
+    internal fun markAppNotificationsSeen(owner: String, ids: Collection<String>) =
+        markersStore.markAppNotificationsSeen(owner, ids)
 
     internal fun loadAppNotificationHistoryState(
         settings: StoredSettings = load(),
@@ -611,6 +679,7 @@ class SettingsRepository(private val context: Context) : VpnSessionStore, Endpoi
                 val current = AppNotificationHistoryStore.decodeState(
                     preferences.getString(key, null)?.let(cipher::decrypt),
                 )
+                if (AppNotificationHistoryStore.isDeleted(current, notification.id)) return false
                 val updated = AppNotificationHistoryStore.mergeState(current, notification)
                 preferences.edit {
                     putString(
@@ -676,15 +745,9 @@ class SettingsRepository(private val context: Context) : VpnSessionStore, Endpoi
             }
         }
 
-    private fun appNotificationHistoryKey(settings: StoredSettings): String? {
-        val deviceId = settings.backendDeviceId.trim().takeIf(String::isNotBlank) ?: return null
-        val accountIdentity = settings.userProfile.backendUserId.trim()
-            .takeIf(String::isNotBlank) ?: return null
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest("$accountIdentity\u0000$deviceId".toByteArray(Charsets.UTF_8))
-            .joinToString("") { byte -> (byte.toInt() and 0xff).toString(16).padStart(2, '0') }
-        return KEY_APP_NOTIFICATION_HISTORY_ENCRYPTED_PREFIX + digest
-    }
+    private fun appNotificationHistoryKey(settings: StoredSettings): String? =
+        AppNotificationHistoryStore.ownerKey(settings.userProfile.backendUserId, settings.backendDeviceId)
+            ?.let { KEY_APP_NOTIFICATION_HISTORY_ENCRYPTED_PREFIX + it }
 
     fun loadLastRegisteredFcmTokenHash(): String =
         markersStore.loadLastRegisteredFcmTokenHash()
@@ -692,8 +755,7 @@ class SettingsRepository(private val context: Context) : VpnSessionStore, Endpoi
     fun loadLastRegisteredFcmDeviceId(): String =
         markersStore.loadLastRegisteredFcmDeviceId()
 
-    fun isFcmPushRegistered(): Boolean {
-        val currentDeviceId = load().backendDeviceId
+    fun isFcmPushRegistered(currentDeviceId: String = load().backendDeviceId): Boolean {
         return FcmRegistrationStatePolicy.isRegisteredForCurrentDevice(
             tokenHash = loadLastRegisteredFcmTokenHash(),
             registeredDeviceId = loadLastRegisteredFcmDeviceId(),
@@ -727,16 +789,16 @@ class SettingsRepository(private val context: Context) : VpnSessionStore, Endpoi
     }
 
     override fun saveEndpointHealthEventQueue(events: List<EndpointHealthEvent>) {
-        synchronized(SETTINGS_LOCK) {
-            saveEndpointHealthEventQueueLocked(events)
-        }
+        updateEndpointHealthEventQueue { events }
     }
 
     override fun updateEndpointHealthEventQueue(
         transform: (List<EndpointHealthEvent>) -> List<EndpointHealthEvent>,
     ) {
         synchronized(SETTINGS_LOCK) {
-            saveEndpointHealthEventQueueLocked(transform(loadEndpointHealthEventQueueLocked()))
+            val previous = loadEndpointHealthEventQueueLocked()
+            val updated = transform(previous)
+            if (updated != previous) saveEndpointHealthEventQueueLocked(updated)
         }
     }
 
@@ -776,6 +838,21 @@ class SettingsRepository(private val context: Context) : VpnSessionStore, Endpoi
                 refreshTokenToRevoke = current.backendRefreshToken,
             )
         }.settings
+
+    override fun stageRefreshRequest(expectedSession: StoredSettings, requestId: String): Pair<StoredSettings, Boolean> =
+        synchronized(SETTINGS_LOCK) {
+            val current = loadSettingsLocked()
+            if (!current.hasSameAuthSessionAs(expectedSession) ||
+                (current.backendRefreshRequestId != null && current.backendRefreshRequestId != requestId)
+            ) return@synchronized current to false
+            val staged = current.copy(backendRefreshRequestId = requestId)
+            // Even the same request ID must be committed again: a previous
+            // failed commit may only have updated SharedPreferences in memory.
+            val encrypted = cipher.encrypt(settingsCodec.encode(staged))
+            check(preferences.edit().putString(SETTINGS_ENCRYPTED_KEY, encrypted)
+                .remove(KEY_SETTINGS).commit()) { "refresh_request_persist_failed" }
+            staged to true
+        }
 
     override fun commitRefreshedAuth(
         expectedSession: StoredSettings,
@@ -832,60 +909,120 @@ class SettingsRepository(private val context: Context) : VpnSessionStore, Endpoi
     ): AuthSettingsTransition = synchronized(PENDING_LOGOUT_REVOCATION_LOCK) {
         synchronized(SETTINGS_LOCK) {
             val previous = loadSettingsLocked()
+            val previousEncrypted = preferences.getString(SETTINGS_ENCRYPTED_KEY, null)
+            val previousLegacy = preferences.getString(KEY_SETTINGS, null)
             val transition = transform(previous)
             val refreshToken = transition.refreshTokenToRevoke
                 ?.trim()
                 ?.takeIf(String::isNotBlank)
-            val pending = (loadPendingLogoutRevocationsLocked() + listOfNotNull(refreshToken)).distinct()
+            // A normal token rotation does not own the logout journal. Only read
+            // and replace it when staging a revocation, and never on decode failure.
+            val previousJournal = if (refreshToken != null) pendingLogoutCiphertext() else null
+            val encryptedJournal = refreshToken?.let { token ->
+                val pending = PendingLogoutRevocationCodec.decode(previousJournal?.let(cipher::decryptExisting))
+                cipher.encrypt(PendingLogoutRevocationCodec.encode(pending + token))
+            }
             val editor = preferences.edit()
                 .putString(
                     SETTINGS_ENCRYPTED_KEY,
                     cipher.encrypt(settingsCodec.encode(transition.settings)),
                 )
                 .remove(KEY_SETTINGS)
-            if (pending.isEmpty()) {
-                editor.remove(KEY_PENDING_LOGOUT_REVOCATIONS_ENCRYPTED)
-            } else {
-                editor.putString(
-                    KEY_PENDING_LOGOUT_REVOCATIONS_ENCRYPTED,
-                    cipher.encrypt(PendingLogoutRevocationCodec.encode(pending)),
-                )
+            if (encryptedJournal != null) editor.putString(KEY_PENDING_LOGOUT_REVOCATIONS_ENCRYPTED, encryptedJournal)
+            val sessionChanged = !transition.refreshCommitted && !previous.hasSameAuthSessionAs(transition.settings)
+            if (previous.backendAccessToken != transition.settings.backendAccessToken || sessionChanged) {
+                RecentRuRelayCatalog.invalidate()
             }
-            if (!transition.refreshCommitted && !previous.hasSameAuthSessionAs(transition.settings)) {
-                clearAutomaticTelemetry(editor)
+            if (sessionChanged) clearAutomaticTelemetry(editor)
+            // Exclude the log writer while committing both the new owner and
+            // removal of the preceding owner's journal in the same editor.
+            fun commitOrRestore() {
+                if (editor.commit()) return
+                // Android commit(false) can still update the in-memory map.
+                // Restore the previous durable-token checkpoint, including
+                // its already committed rotation request ID, before retrying.
+                val rollback = preferences.edit()
+                    .putString(SETTINGS_ENCRYPTED_KEY, previousEncrypted)
+                    .putString(KEY_SETTINGS, previousLegacy)
+                if (refreshToken != null) rollback.putString(KEY_PENDING_LOGOUT_REVOCATIONS_ENCRYPTED, previousJournal)
+                rollback.commit()
+                error("auth_settings_transition_persist_failed")
             }
-            check(editor.commit()) { "auth_settings_transition_persist_failed" }
-            if (!transition.refreshCommitted && !previous.hasSameAuthSessionAs(transition.settings)) {
+            if (sessionChanged) {
+                synchronized(LOGS_LOCK) {
+                    clearAppLogScope(editor)
+                    try { commitOrRestore() } finally { appLogBuffer.invalidate() }
+                }
                 coreLogs.invalidate()
+            } else {
+                commitOrRestore()
             }
             coreLogs.applySettings(transition.settings)
             transition
         }
     }
 
-    private fun loadSettingsLocked(): StoredSettings =
-        settingsCodec.decode(loadSettingsJson()) { migrated ->
-            check(preferences.edit()
-                .putString(SETTINGS_ENCRYPTED_KEY, cipher.encrypt(settingsCodec.encode(migrated)))
-                .remove(KEY_SETTINGS)
-                .commit()) { "settings_migration_persist_failed" }
+    private fun loadSettingsLocked(): StoredSettings {
+        val encryptedExists = preferences.contains(SETTINGS_ENCRYPTED_KEY)
+        val legacyExists = preferences.contains(KEY_SETTINGS)
+        val raw = try {
+            when {
+                encryptedExists -> cipher.decryptExisting(checkNotNull(preferences.getString(SETTINGS_ENCRYPTED_KEY, null)))
+                legacyExists -> checkNotNull(preferences.getString(KEY_SETTINGS, null))
+                else -> null
+            }
+        } catch (error: SettingsUnavailableException) {
+            throw error
+        } catch (_: Exception) {
+            throw SettingsUnavailableException(SettingsUnavailableException.Reason.UNAVAILABLE)
         }
+        var migrated = false
+        // Never rewrite either source until the existing payload has passed
+        // decoding and normalization, including any legacy migration.
+        val settings = settingsCodec.decode(raw) { migrated = true }
+        if (migrated || (!encryptedExists && legacyExists)) {
+            try {
+                check(preferences.edit()
+                    .putString(SETTINGS_ENCRYPTED_KEY, cipher.encrypt(settingsCodec.encode(settings)))
+                    .remove(KEY_SETTINGS).commit())
+            } catch (_: Exception) {
+                throw SettingsUnavailableException(SettingsUnavailableException.Reason.UNAVAILABLE)
+            }
+        }
+        return settings
+    }
 
     private fun saveSettingsLocked(settings: StoredSettings) {
         val previous = loadSettingsLocked()
-        preferences.edit {
-            if (!AppDiagnosticLogPolicy.shouldUploadAutomatically(settings.advancedSettings) ||
-                !previous.hasSameAuthSessionAs(settings)
-            ) clearAutomaticTelemetry(this)
-            putString(SETTINGS_ENCRYPTED_KEY, cipher.encrypt(settingsCodec.encode(settings)))
-            remove(KEY_SETTINGS)
-        }
-        if (previous.advancedSettings.connectionLogsEnabled != settings.advancedSettings.connectionLogsEnabled ||
-            previous.advancedSettings.errorLogsEnabled != settings.advancedSettings.errorLogsEnabled ||
-            previous.isAuthenticated != settings.isAuthenticated ||
+        val ownerChanged = previous.isAuthenticated != settings.isAuthenticated ||
             previous.backendAccessToken.isNullOrBlank() != settings.backendAccessToken.isNullOrBlank() ||
-            previous.userProfile.backendUserId != settings.userProfile.backendUserId ||
-            previous.backendDeviceId != settings.backendDeviceId
+            previous.backendDeviceId != settings.backendDeviceId ||
+            previous.userProfile.backendUserId != settings.userProfile.backendUserId
+        if (ownerChanged || previous.advancedSettings.ruRelayEnabled != settings.advancedSettings.ruRelayEnabled ||
+            previous.backendDeviceKey != settings.backendDeviceKey || previous.backendAccessToken != settings.backendAccessToken ||
+            previous.backendDeviceAccessRole != settings.backendDeviceAccessRole
+        ) RecentRuRelayCatalog.invalidate()
+        val loggingChanged = AppDiagnosticLogPolicy.shouldStoreAppLog(previous.advancedSettings) !=
+            AppDiagnosticLogPolicy.shouldStoreAppLog(settings.advancedSettings)
+        val editor = preferences.edit()
+        if (ownerChanged || !AppDiagnosticLogPolicy.shouldUploadAutomatically(settings.advancedSettings) ||
+            !previous.hasSameAuthSessionAs(settings)
+        ) clearAutomaticTelemetry(editor)
+        editor.putString(SETTINGS_ENCRYPTED_KEY, cipher.encrypt(settingsCodec.encode(settings))).remove(KEY_SETTINGS)
+        if (ownerChanged || loggingChanged) {
+            synchronized(LOGS_LOCK) {
+                clearAppLogScope(editor)
+                // A crash cannot revive a previous account's logs after the
+                // new account was persisted.
+                try { check(editor.commit()) { "settings_log_owner_persist_failed" } }
+                finally { appLogBuffer.invalidate() }
+            }
+        } else {
+            editor.apply()
+        }
+        if (ownerChanged ||
+            previous.advancedSettings.connectionLogsEnabled != settings.advancedSettings.connectionLogsEnabled ||
+            previous.advancedSettings.errorLogsEnabled != settings.advancedSettings.errorLogsEnabled
         ) coreLogs.applySettings(settings)
     }
 
@@ -938,20 +1075,6 @@ class SettingsRepository(private val context: Context) : VpnSessionStore, Endpoi
         return DeviceIdentity.stableDeviceKey(context)
     }
 
-    private fun loadSettingsJson(): String? {
-        preferences.getString(SETTINGS_ENCRYPTED_KEY, null)?.let { encrypted ->
-            cipher.decrypt(encrypted)?.let { return it }
-        }
-        return preferences.getString(KEY_SETTINGS, null)?.also { legacy ->
-            if (legacy.isNotBlank()) {
-                preferences.edit {
-                    putString(SETTINGS_ENCRYPTED_KEY, cipher.encrypt(legacy))
-                    remove(KEY_SETTINGS)
-                }
-            }
-        }
-    }
-
     private fun mutateDailyStats(
         mutation: (MutableMap<String, DailyStats>) -> Unit,
     ): List<DailyStats> {
@@ -979,6 +1102,9 @@ class SettingsRepository(private val context: Context) : VpnSessionStore, Endpoi
     }
 
     private fun loadAppLogsLocked(): List<AppLogEntry> {
+        // Pre-upgrade journals lacked a trustworthy account association.
+        // Never attach them to a different or even an unknown current user.
+        if (preferences.getInt(KEY_APP_LOG_SCOPE_VERSION, 0) != 1) return emptyList()
         val source = AppLogStorageMigrationPolicy.selectRawSource(
             encryptedRaw = preferences.getString(KEY_APP_LOGS_ENCRYPTED, null)?.let(cipher::decrypt),
             legacyRaw = preferences.getString(KEY_APP_LOGS, null),
@@ -1016,13 +1142,14 @@ class SettingsRepository(private val context: Context) : VpnSessionStore, Endpoi
     private fun saveAppLogsLocked(logs: List<AppLogEntry>) {
         preferences.edit {
             putString(KEY_APP_LOGS_ENCRYPTED, cipher.encrypt(AppLogStore.encode(logs)))
+            putInt(KEY_APP_LOG_SCOPE_VERSION, 1)
             remove(KEY_APP_LOGS)
         }
     }
 
     private fun loadVpnIncidentsLocked(): List<VpnIncidentReport> =
         VpnIncidentStore.decode(
-            preferences.getString(KEY_VPN_INCIDENTS_ENCRYPTED, null)?.let(cipher::decrypt),
+            preferences.getString(KEY_VPN_INCIDENTS_ENCRYPTED, null)?.let(cipher::decryptExisting),
         )
 
     private fun saveVpnIncidentsLocked(incidents: List<VpnIncidentReport>) {
@@ -1047,8 +1174,11 @@ class SettingsRepository(private val context: Context) : VpnSessionStore, Endpoi
     }
 
     private fun loadEndpointHealthEventQueueLocked(): List<EndpointHealthEvent> {
-        val raw = preferences.getString(KEY_ENDPOINT_HEALTH_EVENTS_ENCRYPTED, null)
-            ?.let(cipher::decrypt)
+        val raw = try {
+            preferences.getString(KEY_ENDPOINT_HEALTH_EVENTS_ENCRYPTED, null)?.let(cipher::decryptExisting)
+        } catch (_: ClassCastException) {
+            throw SettingsUnavailableException(SettingsUnavailableException.Reason.CORRUPT)
+        }
         return EndpointHealthEvents.decodeQueue(raw)
     }
 
@@ -1073,9 +1203,8 @@ class SettingsRepository(private val context: Context) : VpnSessionStore, Endpoi
 
     private fun appVersionName(): String {
         return runCatching {
-            val info = context.packageManager.getPackageInfo(context.packageName, 0)
-            info.versionName ?: "unknown"
-        }.getOrDefault("unknown")
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull()?.takeIf(String::isNotBlank) ?: com.noki.vpn.BuildConfig.VERSION_NAME
     }
 
     private fun appVersionCode(): Long {
@@ -1087,7 +1216,7 @@ class SettingsRepository(private val context: Context) : VpnSessionStore, Endpoi
                 @Suppress("DEPRECATION")
                 info.versionCode.toLong()
             }
-        }.getOrDefault(0L)
+        }.getOrNull()?.takeIf { it > 0 } ?: com.noki.vpn.BuildConfig.VERSION_CODE.toLong()
     }
 
     private fun deviceModelLabel(): String {
@@ -1103,6 +1232,10 @@ class SettingsRepository(private val context: Context) : VpnSessionStore, Endpoi
         val SETTINGS_LOCK = Any()
         val STATS_LOCK = Any()
         val LOGS_LOCK = Any()
+        val APP_LOG_BUFFERS = java.util.WeakHashMap<android.content.SharedPreferences, AppLogBuffer>()
+        val APP_LOG_WRITER = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { runnable ->
+            Thread(runnable, "noki-app-log-writer").apply { isDaemon = true }
+        }
         val ENDPOINT_HEALTH_LOCK = Any()
         val ENDPOINT_ROTATION_LOCK = Any()
         val TEMPORARY_VPN_LEASE_LOCK = Any()
@@ -1112,6 +1245,7 @@ class SettingsRepository(private val context: Context) : VpnSessionStore, Endpoi
         const val KEY_SETTINGS = "settings_json"
         const val KEY_DAILY_STATS_ENCRYPTED = "daily_stats_json_encrypted_v1"
         const val KEY_DAILY_STATS = "daily_stats_json"
+        const val KEY_APP_LOG_SCOPE_VERSION = "app_log_scope_version"
         const val KEY_APP_LOGS_ENCRYPTED = "app_logs_json_encrypted_v1"
         const val KEY_APP_LOGS = "app_logs_json"
         const val KEY_VPN_INCIDENTS_ENCRYPTED = "vpn_incidents_json_encrypted_v1"

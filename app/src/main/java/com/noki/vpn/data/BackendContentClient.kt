@@ -80,11 +80,6 @@ internal class BackendContentClient(
         )
     }
 
-    suspend fun appNotifications(token: String): List<BackendAppNotification> {
-        val response = getJson("/app/notifications?limit=20", token)
-        return response.optJSONArray("notifications").toAppNotificationList()
-    }
-
     suspend fun nextCampaign(token: String, deviceId: String, deviceKey: String): AppCampaign? {
         val json = jsonApi.post("/app/campaigns/next", JSONObject(), token, deviceId, deviceKey)
         if (!json.has("id")) return null
@@ -134,12 +129,6 @@ internal class BackendContentClient(
         deviceId?.takeIf { it.isNotBlank() }?.let { payload.put("device_id", it) }
         postJson("/app/devices/fcm-token", payload, token)
     }
-
-    suspend fun androidUpdateAvailable(
-        token: String,
-        versionCode: Long,
-        abis: List<String>,
-    ): Boolean = androidUpdate(token, versionCode, abis).updateAvailable
 
     suspend fun geodataMetadata(): GeodataMetadata? = withContext(Dispatchers.IO) {
         val response = execute(Request.Builder().url(jsonApi.apiUrl("/app/geosite")).get().build())

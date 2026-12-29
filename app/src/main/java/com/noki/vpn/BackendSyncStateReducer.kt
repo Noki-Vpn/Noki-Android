@@ -95,15 +95,19 @@ internal object BackendSyncStateReducer {
         preserveAndroidUpdate: Boolean = false,
         requested: AppUiState = latest,
     ): AppUiState {
-        val androidUpdate = if (
-            preserveAndroidUpdate ||
-            latest.androidUpdate.isChecking ||
-            latest.androidUpdate.isDownloading || latest.androidUpdate.isReadyToInstall
-        ) {
-            latest.androidUpdate
-        } else {
-            patch.androidUpdate
-        }.retainRequirement(latest.androidUpdate).retainRequirement(patch.androidUpdate)
+        val current = latest.androidUpdate
+        val checked = patch.androidUpdate
+        val active = current.update?.takeIf { current.isDownloading || current.isReadyToInstall }
+        val offered = checked.update
+        val androidUpdate = when {
+            preserveAndroidUpdate || (current.requiresUpdate && !requested.androidUpdate.requiresUpdate) -> current
+            current.isChecking -> current.retainRequirement(checked)
+            active == null || offered == null -> checked
+            active.copy(releaseNotes = offered.releaseNotes, isForced = offered.isForced) == offered ->
+                current.copy(update = offered, isRequired = checked.isRequired)
+            offered.versionCode < active.versionCode && !current.requiresUpdate && !checked.requiresUpdate -> current
+            else -> checked
+        }
         val preserveRoute = latest.connectionState == VpnConnectionState.CONNECTED ||
             latest.connectionState == VpnConnectionState.CONNECTING ||
             runtimeSettingsSyncKey(requested) != runtimeSettingsSyncKey(latest)

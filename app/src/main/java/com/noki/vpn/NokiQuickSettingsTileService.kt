@@ -10,8 +10,10 @@ import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import androidx.core.content.ContextCompat
+import com.noki.vpn.data.AppLanguage
 import com.noki.vpn.data.VpnConnectionState
 import com.noki.vpn.vpn.AppVpnService
+import java.util.Locale
 
 class NokiQuickSettingsTileService : TileService() {
     private var observingRuntime = false
@@ -64,12 +66,12 @@ class NokiQuickSettingsTileService : TileService() {
 
     private fun updateRuntimeTile() {
         val runtime = AppVpnService.liveRuntimeState()
-        updateTile(runtime.state, blockingTunnel = runtime.blockingTunnel)
+        updateTile(runtime.state, blockingTunnel = runtime.blockingTunnel, reason = runtime.reason.orEmpty())
     }
 
     private fun connectFromTile() {
         if (VpnService.prepare(this) != null) {
-            updateTile(VpnConnectionState.FAILED, "Нужно разрешение")
+            updateTile(VpnConnectionState.FAILED, reason = "permission_denied")
             return
         }
         updateTile(VpnConnectionState.CONNECTING)
@@ -81,6 +83,7 @@ class NokiQuickSettingsTileService : TileService() {
         state: VpnConnectionState,
         subtitleOverride: String? = null,
         blockingTunnel: Boolean = false,
+        reason: String = "",
     ) {
         val tile = qsTile ?: return
         tile.label = "Noki VPN"
@@ -94,7 +97,12 @@ class NokiQuickSettingsTileService : TileService() {
             tile.subtitle = subtitleOverride ?: when (state) {
                 VpnConnectionState.CONNECTED -> "Подключено"
                 VpnConnectionState.CONNECTING -> "Подключение"
-                VpnConnectionState.FAILED -> if (blockingTunnel) "Трафик заблокирован" else "Ошибка"
+                VpnConnectionState.FAILED -> {
+                    val language = AppLanguage.fromLocale(Locale.getDefault())
+                    if (blockingTunnel) {
+                        if (language == AppLanguage.RU) "Трафик заблокирован" else "Traffic blocked"
+                    } else AppErrorMapper.localizeConnectionReason(language, reason, failed = true)
+                }
                 VpnConnectionState.DISCONNECTED -> "Не подключено"
             }
         }

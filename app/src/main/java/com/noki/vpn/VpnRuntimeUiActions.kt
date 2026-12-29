@@ -5,6 +5,9 @@ import android.content.Intent
 import android.net.VpnService
 import com.noki.vpn.data.RuntimeProfilePolicy
 import com.noki.vpn.data.StoredSettings
+import com.noki.vpn.data.SettingsUnavailableException
+import com.noki.vpn.vpn.AppVpnService
+import com.noki.vpn.vpn.RuWireGuardConnectionCoordinator
 import com.noki.vpn.data.VpnConnectionState
 import com.noki.vpn.vpn.VpnRuntimeMode
 import kotlinx.coroutines.Dispatchers
@@ -14,10 +17,30 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 
 internal fun AppUiRuntime.showVpnConflict() {
     uiState = uiState.copy(dialog = AppDialog.VpnConflict, inlineMessage = null)
+}
+
+internal fun AppUiRuntime.withVpnSnapshot(
+    state: AppUiState,
+    live: AppVpnService.LiveRuntimeState = AppVpnService.liveRuntimeState(),
+): AppUiState {
+    lastVpnPublicationRevision = live.revision
+    return state.copy(
+        connectionState = observedVpnState(live.state, live.tunPresent),
+        tunPresent = live.tunPresent,
+        blockingTunnel = live.tunPresent && live.blockingTunnel,
+        connectionReason = AppErrorMapper.localizeConnectionReason(
+            state.personalizationSettings.language, live.reason.orEmpty(), failed = live.state == VpnConnectionState.FAILED,
+        ),
+        vpnRuntimeMode = live.runtimeMode,
+        connectedAtMillis = live.connectedAtMillis,
+        connectionLatencyMs = live.latencyMs,
+        nokiNvCarrier = live.nokiNvCarrier,
+    )
 }
 
 internal fun AppUiRuntime.updateConnectionState(
@@ -27,39 +50,57 @@ internal fun AppUiRuntime.updateConnectionState(
     runtimeMode: VpnRuntimeMode = uiState.vpnRuntimeMode,
     latencyMs: Int? = null,
     nokiNvCarrier: String = "",
+    tunPresent: Boolean = state == VpnConnectionState.CONNECTED,
+    blockingTunnel: Boolean = false,
+    isSnapshot: Boolean = false,
+    publicationRevision: Long? = null,
 ) {
-    if (state == VpnConnectionState.CONNECTED && uiState.connectionState == state && reason.isBlank() &&
+    if (publicationRevision != null) {
+        if (publicationRevision < lastVpnPublicationRevision ||
+            (!isSnapshot && publicationRevision == lastVpnPublicationRevision)) return
+        lastVpnPublicationRevision = publicationRevision
+    }
+    val observed = observedVpnState(state, tunPresent)
+    if (!uiState.isReady || uiState.settingsUnavailable) {
+        // Startup and unreadable encrypted settings must not perform repository mutations.
+        uiState = uiState.copy(connectionState = observed, vpnRuntimeMode = runtimeMode,
+            tunPresent = tunPresent, blockingTunnel = tunPresent && blockingTunnel,
+            connectedAtMillis = connectedAtMillis, connectionLatencyMs = latencyMs)
+        return
+    }
+    if (observed == VpnConnectionState.CONNECTED && uiState.connectionState == state && reason.isBlank() &&
         connectedAtMillis == uiState.connectedAtMillis && runtimeMode == uiState.vpnRuntimeMode &&
         latencyMs == uiState.connectionLatencyMs && nokiNvCarrier != uiState.nokiNvCarrier) {
-        uiState = uiState.copy(nokiNvCarrier = nokiNvCarrier)
+        uiState = uiState.copy(nokiNvCarrier = nokiNvCarrier, tunPresent = tunPresent, blockingTunnel = false)
         if (nokiNvCarrier.isBlank() || uiState.profile.proxyType != "nokinv") syncRuntimeSettingsFromRepository()
         return
     }
-    when (val transition = connectionStateTransition(state, reason, connectedAtMillis, latencyMs)) {
+    try {
+    when (val transition = connectionStateTransition(observed, reason, connectedAtMillis, latencyMs, isSnapshot, tunPresent, blockingTunnel)) {
         is ConnectionStateReducer.Transition.TrafficLimit -> {
             uiState = withFreeTrafficLimitNotice(
                 transition.state.copy(vpnRuntimeMode = runtimeMode),
                 forceDialog = true,
             )
-            repository.clearVpnRuntimeState()
+            if (!uiState.tunPresent) repository.clearVpnRuntimeState()
         }
         is ConnectionStateReducer.Transition.DeviceLimit -> {
-            uiState = withDeviceLimitNotice(
-                transition.state.copy(vpnRuntimeMode = runtimeMode),
-                forceDialog = true,
-            )
-            repository.clearVpnRuntimeState()
+            uiState = transition.state.copy(vpnRuntimeMode = runtimeMode, dialog = AppDialog.DeviceLimitReached)
+            if (!uiState.tunPresent) repository.clearVpnRuntimeState()
         }
         is ConnectionStateReducer.Transition.EmptySelectedApps -> {
             uiState = transition.state.copy(vpnRuntimeMode = runtimeMode)
-            repository.clearVpnRuntimeState()
+            if (!uiState.tunPresent) repository.clearVpnRuntimeState()
         }
         is ConnectionStateReducer.Transition.Normal -> applyConnectionTransition(transition, runtimeMode)
     }
     uiState = uiState.copy(nokiNvCarrier = nokiNvCarrier.takeIf {
         uiState.connectionState == VpnConnectionState.CONNECTED
     }.orEmpty())
-    if (reason == "client_update_required") refreshAndroidUpdateStatus()
+    if (reason == "client_update_required") refreshAndroidUpdateStatus(afterRejection = true)
+    } catch (_: SettingsUnavailableException) {
+        showSettingsUnavailable()
+    }
 }
 
 internal fun AppUiRuntime.connectionStateTransition(
@@ -67,6 +108,9 @@ internal fun AppUiRuntime.connectionStateTransition(
     reason: String,
     connectedAtMillis: Long?,
     latencyMs: Int? = null,
+    isSnapshot: Boolean = false,
+    tunPresent: Boolean = state == VpnConnectionState.CONNECTED,
+    blockingTunnel: Boolean = false,
 ): ConnectionStateReducer.Transition {
     return connectionUiCoordinator.reduce(
         current = uiState,
@@ -77,6 +121,9 @@ internal fun AppUiRuntime.connectionStateTransition(
         dailyStats = repository.loadDailyStats(),
         endpointRating = repository.endpointRatingSnapshot(uiState.endpointOptions.map { it.code }),
         latencyMs = latencyMs,
+        isSnapshot = isSnapshot,
+        tunPresent = tunPresent,
+        blockingTunnel = blockingTunnel,
     )
 }
 
@@ -100,7 +147,7 @@ internal fun AppUiRuntime.applyConnectionTransition(
         staleRuntimeSettingsSync?.cancel()
     }
     when (transition.runtimeAction) {
-        ConnectionStateReducer.RuntimeAction.Clear -> repository.clearVpnRuntimeState()
+        ConnectionStateReducer.RuntimeAction.Clear -> if (!uiState.tunPresent) repository.clearVpnRuntimeState()
         ConnectionStateReducer.RuntimeAction.None -> Unit
     }
     transition.logAction?.let(::recordConnectionLog)
@@ -176,18 +223,13 @@ internal fun AppUiRuntime.syncRuntimeSettingsFromRepository() {
     val job = scope.launch(start = CoroutineStart.LAZY) {
         val ownerJob = currentCoroutineContext()[Job]
             ?: error("Runtime settings sync coroutine has no Job")
+        fun isCurrent() = runtimeSettingsSyncJob === ownerJob && ownerJob.isActive &&
+            authSessionCoordinator.isCurrent(attempt) && runtimeSettingsSyncKey(uiState) == expectedUiKey &&
+            (uiState.connectionState == VpnConnectionState.CONNECTED ||
+                uiState.connectionState == VpnConnectionState.CONNECTING)
         try {
             val stored = withContext(Dispatchers.IO) { RuntimeProfilePolicy.normalize(repository.load()) }
-            if (
-                runtimeSettingsSyncJob !== ownerJob ||
-                !ownerJob.isActive ||
-                !authSessionCoordinator.isCurrent(attempt) ||
-                runtimeSettingsSyncKey(uiState) != expectedUiKey ||
-                (uiState.connectionState != VpnConnectionState.CONNECTED &&
-                    uiState.connectionState != VpnConnectionState.CONNECTING)
-            ) {
-                return@launch
-            }
+            if (!isCurrent()) return@launch
             authSessionCoordinator.restore(stored)
             backendDeviceKey = stored.backendDeviceKey
             backendDeviceId = stored.backendDeviceId
@@ -195,6 +237,8 @@ internal fun AppUiRuntime.syncRuntimeSettingsFromRepository() {
             backendDeviceAccessRole = uiState.currentDeviceAccessRole
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (_: SettingsUnavailableException) {
+            if (isCurrent()) showSettingsUnavailable()
         } finally {
             if (runtimeSettingsSyncJob === ownerJob) runtimeSettingsSyncJob = null
         }
@@ -207,7 +251,28 @@ internal fun AppUiRuntime.getVpnPermissionIntent(context: Context): Intent? {
     return VpnService.prepare(context)
 }
 
+internal fun AppUiRuntime.completeVpnPermission(granted: Boolean) {
+    pendingVpnStartModeState.recordResult(granted)
+    resumePendingVpnPermission()
+}
+
+internal fun AppUiRuntime.resumePendingVpnPermission() {
+    if (!uiState.isReady || uiState.settingsUnavailable || uiState.currentDestination == AppDestination.SPLASH) return
+    val (mode, granted) = pendingVpnStartModeState.consumeResult() ?: return
+    val live = AppVpnService.liveRuntimeState()
+    if (live.tunPresent || live.state == VpnConnectionState.CONNECTED || live.state == VpnConnectionState.CONNECTING) return
+    if (!granted || VpnService.prepare(application) != null) {
+        updateConnectionState(VpnConnectionState.FAILED, reason = "permission_denied", runtimeMode = mode)
+        return
+    }
+    when (mode) {
+        VpnRuntimeMode.ACCOUNT -> startVpn()
+        VpnRuntimeMode.AUTH_TEMP -> startTemporaryVpn()
+    }
+}
+
 internal fun AppUiRuntime.startVpn() {
+    if (!uiState.isReady || uiState.settingsUnavailable) return
     if (uiState.androidUpdate.requiresUpdate) {
         uiState = uiState.copy(inlineMessage = null)
         refreshAndroidUpdateStatus()
@@ -236,12 +301,28 @@ internal fun AppUiRuntime.startVpn() {
     vpnCommands.start()
 }
 
-internal fun AppUiRuntime.prepareVpnInAdvance() {
+internal fun AppUiRuntime.prepareVpnInAdvance(enabledRelay: StoredSettings? = null) {
     if (uiState.isAuthenticated && uiState.connectionState != VpnConnectionState.DISCONNECTED) return
+    // Ordinary bootstrap/latency refreshes neither start nor interrupt an explicit RU preparation.
+    if (uiState.advancedSettings.ruRelayEnabled && enabledRelay == null && uiState.isAuthenticated &&
+        !uiState.androidUpdate.requiresUpdate) return
     vpnPreparationJob?.cancel()
     if (uiState.androidUpdate.requiresUpdate || !uiState.isAuthenticated || uiState.connectionState != VpnConnectionState.DISCONNECTED ||
-        uiState.advancedSettings.ruRelayEnabled || uiState.advancedSettings.multiHop.enabled) return
+        uiState.advancedSettings.multiHop.enabled) return
     val attempt = authSessionCoordinator.attempt() ?: return
+    if (enabledRelay != null) {
+        if (attempt.accessToken != enabledRelay.backendAccessToken || enabledRelay.backendDeviceId != backendDeviceId ||
+            enabledRelay.backendDeviceKey != backendDeviceKey) return
+        vpnPreparationJob = scope.launch(Dispatchers.IO) {
+            try {
+                withTimeoutOrNull(2_500L) {
+                    RuWireGuardConnectionCoordinator(application, repository, backendApi).prepareKeyOnEnable(enabledRelay)
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { /* The actual start can register or refresh the key as usual. */ }
+        }
+        return
+    }
     vpnPreparationJob = scope.launch {
         kotlinx.coroutines.delay(350)
         try {
@@ -255,6 +336,7 @@ internal fun AppUiRuntime.prepareVpnInAdvance() {
 }
 
 internal fun AppUiRuntime.startTemporaryVpn() {
+    if (!uiState.isReady || uiState.settingsUnavailable) return
     if (uiState.isAuthenticated) {
         startVpn()
         return
@@ -267,32 +349,12 @@ internal fun AppUiRuntime.startTemporaryVpn() {
 }
 
 internal fun AppUiRuntime.disconnect() {
+    pendingVpnStartModeState.clear()
+    if (uiState.advancedSettings.ruRelayEnabled) vpnPreparationJob?.cancel()
     vpnCommands.stop()
     recordAppLog("vpn", message = "disconnect_requested")
     uiState = uiState.copy(
         inlineMessage = tr(uiState.personalizationSettings.language, "Отключение VPN…", "Disconnecting VPN…"),
-    )
-}
-
-internal fun AppUiRuntime.withDeviceLimitNotice(
-    newState: AppUiState,
-    forceDialog: Boolean = false,
-): AppUiState {
-    var state = newState
-    if (state.connectionState == VpnConnectionState.CONNECTED || state.connectionState == VpnConnectionState.CONNECTING) {
-        vpnCommands.stop()
-        repository.clearVpnRuntimeState()
-        state = state.copy(
-            connectionState = VpnConnectionState.FAILED,
-            connectedAtMillis = null,
-            connectionReason = deviceLimitMessage(state.personalizationSettings.language),
-            inlineMessage = null,
-        )
-    }
-    if (!forceDialog && state.dialog != null) return state
-    return state.copy(
-        dialog = AppDialog.DeviceLimitReached,
-        inlineMessage = null,
     )
 }
 
@@ -313,15 +375,11 @@ internal fun AppUiRuntime.withFreeTrafficLimitNotice(
     ) else legacyNotice
 
     val language = state.personalizationSettings.language
-    if (limitReached && (state.connectionState == VpnConnectionState.CONNECTED || state.connectionState == VpnConnectionState.CONNECTING)) {
-        vpnCommands.stop()
-        repository.clearVpnRuntimeState()
-        state = state.copy(
-            connectionState = VpnConnectionState.FAILED,
-            connectedAtMillis = null,
-            connectionReason = tr(language, "Бесплатный трафик закончился", "Free traffic limit reached"),
-            inlineMessage = null,
-        )
+    if (limitReached && state.vpnRuntimeMode == VpnRuntimeMode.ACCOUNT &&
+        (state.connectionState == VpnConnectionState.CONNECTED || state.connectionState == VpnConnectionState.CONNECTING)
+    ) {
+        vpnCommands.trafficLimitReached(profile.backendUserId)
+        state = VpnStartStateReducer.freeTrafficLimitState(state)
     }
     if (notice.showNotification) {
         FreeTrafficLimitNotifier.show(

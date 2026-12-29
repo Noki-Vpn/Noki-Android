@@ -469,7 +469,21 @@ data class AppUiState(
     val isUploadingAvatar: Boolean = false,
     val avatarUploadMessage: String? = null,
     val pendingAvatarCropUri: String? = null,
+    val tunPresent: Boolean = connectionState == VpnConnectionState.CONNECTED,
+    val blockingTunnel: Boolean = false,
+    val settingsUnavailable: Boolean = false,
 ) {
+    val hasOwnedVpnSession: Boolean
+        get() = tunPresent || connectionState == VpnConnectionState.CONNECTED ||
+            connectionState == VpnConnectionState.CONNECTING
+
+    val isVpnConnected: Boolean
+        get() = connectionState == VpnConnectionState.CONNECTED && tunPresent && !blockingTunnel
+
     val currentDestination: AppDestination
         get() = screenStack.lastOrNull() ?: AppDestination.SPLASH
 }
+
+// A service status without an established TUN must never be shown as a working VPN.
+internal fun observedVpnState(state: VpnConnectionState, tunPresent: Boolean): VpnConnectionState =
+    if (state == VpnConnectionState.CONNECTED && !tunPresent) VpnConnectionState.CONNECTING else state

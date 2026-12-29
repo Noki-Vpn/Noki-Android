@@ -66,9 +66,22 @@ class GeositeAssetTest {
             domain(3, "both.example", both), domain(3, "one.example", listOf(attribute("cn", 2, 1))),
             domain(3, "neither.example"),
         ))
-        val resolved = GeositeAsset.resolveDomains(bytes, setOf("geosite:sample@cn@ads", "geosite:sample@missing"))
+        val resolved = GeositeAsset.resolveDomains(bytes, setOf("geosite:sample@cn@ads"))
         assertEquals("[\"both.example\"]", resolved.getValue("geosite:sample@cn@ads").getJSONArray("domain").toString())
-        assertEquals(0, resolved.getValue("geosite:sample@missing").length())
+        assertThrows(IllegalArgumentException::class.java) {
+            GeositeAsset.resolveDomains(bytes, setOf("geosite:sample@cn@ads", "geosite:sample@missing"))
+        }
+    }
+
+    @Test
+    fun unknownCustomTagDoesNotCommitSettings() {
+        val context = context()
+        var saved = false
+        assertFalse(GeositeAsset.withValidatedNewRules(context, listOf("geosite:unknown_noki_test_tag")) { saved = true })
+        assertFalse(GeositeAsset.withValidatedNewRules(context, listOf("geosite:category-ru@noki_missing")) { saved = true })
+        assertFalse(saved)
+        assertTrue(GeositeAsset.withValidatedNewRules(context, listOf("domain:example.org")) { saved = true })
+        assertTrue(saved)
     }
 
     @Test
@@ -106,7 +119,7 @@ class GeositeAssetTest {
         val context = context()
         GeositeAsset.ensureBundledFallback(context)
         val release = GeositeAsset.readSnapshot(context)
-        val result = GeositeAsset.resolveDomains(release.geosite, setOf("geosite:category-ru", "geosite:youtube@cn"))
+        val result = GeositeAsset.resolveDomains(release.geosite, setOf("geosite:category-ru", "geosite:youtube"))
         val russianSuffixes = result.getValue("geosite:category-ru").getJSONArray("domain_suffix")
             .let { values -> (0 until values.length()).map(values::getString).toSet() }
         assertTrue(russianSuffixes.containsAll(listOf("ru", "su", "xn--p1ai")))

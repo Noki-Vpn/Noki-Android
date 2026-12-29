@@ -82,7 +82,7 @@ fun SiteRulesScreen(
         val oldDomain = editingDomain
         inputError = siteRuleValidationError(input, domains, oldDomain, language)
         if (inputError != null) return
-        if (oldDomain == null) {
+        val saved = if (oldDomain == null) {
             when (mode) {
                 SiteRulesMode.ALWAYS_ON -> viewModel.addAlwaysOnDomain(input)
                 SiteRulesMode.BYPASS -> viewModel.addBypassDomain(input)
@@ -92,6 +92,14 @@ fun SiteRulesScreen(
                 SiteRulesMode.ALWAYS_ON -> viewModel.updateAlwaysOnDomain(oldDomain, input)
                 SiteRulesMode.BYPASS -> viewModel.updateBypassDomain(oldDomain, input)
             }
+        }
+        if (!saved) {
+            inputError = if (input.trim().startsWith("regexp:", ignoreCase = true)) {
+                tr(language, "Проверьте синтаксис регулярного выражения RE2", "Check the RE2 expression syntax")
+            } else {
+                tr(language, "В базе GeoSite нет подходящих доменов", "No matching domains in the GeoSite database")
+            }
+            return
         }
         clearEditor()
     }

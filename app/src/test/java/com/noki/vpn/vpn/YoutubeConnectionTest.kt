@@ -7,6 +7,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -30,20 +31,29 @@ class YoutubeConnectionTest {
     @Test fun promotedEndpointRevokesOldGrantsAndRecreatesAtMostTwicePerStart() = runBlocking {
         val creates = AtomicInteger()
         val renewals = AtomicInteger()
-        val fixture = Fixture(responseCode = { if (it.url.encodedPath.endsWith("/renew")) 409 else 200 }) { request ->
+        val now = AtomicLong(System.currentTimeMillis())
+        val fixture = Fixture(
+            nowMillis = now::get,
+            // Move each 90 s lease past its 60 s renewal point, well before expiry.
+            probe = { _, _ -> now.addAndGet(61_000L); true },
+            responseCode = { if (it.url.encodedPath.endsWith("/renew")) 409 else 200 },
+        ) { request ->
             if (request.url.encodedPath.endsWith("/renew")) {
                 renewals.incrementAndGet()
                 JSONObject().put("detail", "youtube_wireguard_identity_changed")
             } else {
                 val number = creates.incrementAndGet()
-                youtubeAccessFixture(expiresAt = System.currentTimeMillis() + 450).put("grant_id",
+                youtubeAccessFixture(expiresAt = now.get() + 90_000L).put("grant_id",
                     "00000000-0000-4000-8000-${number.toString().padStart(12, '0')}")
             }
         }
         try {
             fixture.connection.start(settings())
-            waitUntil { creates.get() == 3 && renewals.get() == 3 }
-            delay(500)
+            waitUntil { renewals.get() >= 3 && fixture.changes.get() >= 6 }
+            now.addAndGet(90_000L)
+            fixture.connection.resumeIfDue()
+            yield()
+            assertEquals(3, renewals.get())
             assertEquals(3, creates.get())
             assertNull(fixture.connection.configFor(settings()))
             val requests = fixture.requests.toList()
@@ -56,6 +66,65 @@ class YoutubeConnectionTest {
             }
         } finally { fixture.close() }
     }
+    private fun interruptedEndpointRevoke(deletes: AtomicInteger): Fixture {
+        val start = System.currentTimeMillis()
+        val now = AtomicLong(start)
+        return Fixture(
+            nowMillis = now::get,
+            probe = { _, _ -> now.set(start + 61_000L); true },
+            responseCode = { request ->
+                when {
+                    request.url.encodedPath.endsWith("/renew") -> 409
+                    request.method == "DELETE" -> if (deletes.incrementAndGet() == 1) 503 else 404
+                    else -> 200
+                }
+            },
+        ) { request ->
+            when {
+                request.url.encodedPath.endsWith("/renew") ->
+                    JSONObject().put("detail", "youtube_wireguard_identity_changed")
+                now.get() == start -> youtubeAccessFixture(expiresAt = start + 90_000L)
+                else -> youtubeAccessFixture(expiresAt = now.get() + 90_000L)
+                    .put("grant_id", "77223344-2211-4411-8111-111111111111")
+            }
+        }
+    }
+
+    @Test fun endpointChangeRetriesTheSameRevokeBeforeRecreatingOnRebound() = runBlocking {
+        val deletes = AtomicInteger()
+        val fixture = interruptedEndpointRevoke(deletes)
+        try {
+            fixture.connection.start(settings())
+            waitUntil { deletes.get() == 1 }
+            assertNull(fixture.connection.configFor(settings()))
+            fixture.connection.onNetworkRebound()
+            waitUntil { fixture.connection.configFor(settings()) != null }
+            val requests = fixture.requests.toList()
+            val revokes = requests.filter { it.method == "DELETE" }
+            assertEquals(2, revokes.size)
+            assertEquals(revokes.first().url, revokes.last().url)
+            assertEquals(revokes.first().header("X-Youtube-Revoke-Token"), revokes.last().header("X-Youtube-Revoke-Token"))
+            val creates = requests.filter { it.url.encodedPath == "/v1/vpn/youtube-access" }
+            assertEquals(2, creates.size)
+            assertTrue(requests.indexOf(revokes.last()) < requests.indexOf(creates.last()))
+        } finally { fixture.close() }
+    }
+
+    @Test fun stopDuringEndpointRevokeOnlyCleansUpTheOldGrant() = runBlocking {
+        val deletes = AtomicInteger()
+        val fixture = interruptedEndpointRevoke(deletes)
+        try {
+            fixture.connection.start(settings())
+            waitUntil { deletes.get() == 1 }
+            fixture.connection.stop()
+            fixture.connection.onNetworkRebound()
+            withTimeout(5_000) { fixture.scope.coroutineContext.job.children.toList().joinAll() }
+            assertEquals(2, deletes.get())
+            assertEquals(1, fixture.requests.count { it.url.encodedPath == "/v1/vpn/youtube-access" })
+            assertNull(fixture.connection.configFor(settings()))
+        } finally { fixture.close() }
+    }
+
     @Test fun newGrantDiscoversAllowedNodesOnceAndRenewKeepsItsSelection() = runBlocking {
         val renewals = AtomicInteger()
         val node = "55555555-5555-4555-8555-555555555555"
@@ -189,6 +258,47 @@ class YoutubeConnectionTest {
             assertNull(fixture.connection.configFor(settings()))
             assertTrue(config.privateKey.all { it == 0.toByte() })
         } finally { fixture.close() }
+    }
+
+    @Test fun cachedDeviceKeySkipsRegistrationAndStillUsesAFreshChallenge() = runBlocking {
+        val fixture = Fixture { youtubeAccessFixture() }
+        try {
+            val current = settings()
+            val publicKey = java.util.Base64.getEncoder().encodeToString(ByteArray(32) { 7 })
+            fixture.repository.saveRuWireGuardKeyId(current.userProfile.backendUserId, current.backendDeviceId,
+                publicKey, "33333333-3333-4333-8333-333333333333")
+            fixture.connection.start(current, runtimeReady = false)
+            waitUntil { fixture.connection.configFor(current) != null }
+            assertEquals(0, fixture.requests.count { it.url.encodedPath.endsWith("/wireguard-keys") })
+            assertEquals(1, fixture.requests.count { it.url.encodedPath.endsWith("/challenge") })
+        } finally { fixture.close() }
+    }
+
+    @Test fun rejectedCachedKeyIsRegisteredOnceBeforeRetryingAdmission() = runBlocking {
+        val rejected = AtomicInteger()
+        val fixture = Fixture(responseCode = { request ->
+            if (request.url.encodedPath.endsWith("/youtube-access") && rejected.getAndIncrement() == 0) 403 else 200
+        }) {
+            if (rejected.get() == 0) JSONObject().put("detail", "youtube_wireguard_key_unavailable")
+            else youtubeAccessFixture()
+        }
+        try {
+            val current = settings()
+            val publicKey = java.util.Base64.getEncoder().encodeToString(ByteArray(32) { 7 })
+            fixture.repository.saveRuWireGuardKeyId(current.userProfile.backendUserId, current.backendDeviceId,
+                publicKey, "88888888-8888-4888-8888-888888888888")
+            fixture.connection.start(current)
+            waitUntil { fixture.connection.configFor(current) != null }
+            assertEquals(1, fixture.requests.count { it.url.encodedPath.endsWith("/wireguard-keys") })
+            assertEquals(2, rejected.get())
+            assertEquals("33333333-3333-4333-8333-333333333333",
+                fixture.repository.readRuWireGuardKeyId(current.userProfile.backendUserId, current.backendDeviceId, publicKey))
+        } finally { fixture.close() }
+    }
+
+    @Test fun startupPollsBackOffToTheExistingSteadyInterval() {
+        assertEquals(listOf(350L, 750L, 1_250L, 2_000L, 2_000L),
+            (0..4).map { YoutubeConnection.pendingPollDelayMillis(it) })
     }
 
     @Test fun transientRenewFailureExpiresOnlyTheYoutubeConfiguration() = runBlocking {
@@ -486,6 +596,19 @@ class YoutubeConnectionTest {
         } finally { fixture.close() }
     }
 
+    @Test fun mediaClosedWhileProbingDoesNotReopenTheWholeChannel() = runBlocking {
+        val stalled = AtomicInteger(1)
+        val repairs = AtomicInteger()
+        val fixture = Fixture(stalled = { stalled.getAndSet(0) }, logs = true,
+            probe = { _, _ -> stalled.set(4); false }, repair = { repairs.incrementAndGet() }) { youtubeAccessFixture() }
+        try {
+            fixture.connection.start(settings())
+            waitUntil { fixture.repository.loadAppLogs().any { it.message == "youtube_media_no_first_reply_closed" } }
+            assertEquals(0, repairs.get())
+            assertEquals(1, fixture.requests.count { it.url.encodedPath == "/v1/vpn/youtube-access" })
+        } finally { fixture.close() }
+    }
+
     @Test fun responseDuringSuccessfulControlProbeDoesNotReportAStall() = runBlocking {
         val stalled = AtomicInteger(1)
         val sampled = CompletableDeferred<Unit>()
@@ -554,6 +677,113 @@ class YoutubeConnectionTest {
             assertEquals(0, repairs.get())
             assertEquals(1, fixture.requests.count { it.url.encodedPath == "/v1/vpn/youtube-access" })
         } finally { fixture.close() }
+    }
+
+    @Test fun initialCreateSurvivingFullCoreReplacementMustPollOnTheCurrentPath() = runBlocking {
+        val creates = AtomicInteger()
+        val createEntered = CountDownLatch(1)
+        val returnCreate = CountDownLatch(1)
+        val pollEntered = CountDownLatch(1)
+        val returnPoll = CountDownLatch(1)
+        val fixture = Fixture { request ->
+            when (request.method) {
+                "POST" -> {
+                    creates.incrementAndGet()
+                    createEntered.countDown()
+                    check(returnCreate.await(5, TimeUnit.SECONDS))
+                }
+                "GET" -> {
+                    pollEntered.countDown()
+                    check(returnPoll.await(5, TimeUnit.SECONDS))
+                }
+            }
+            youtubeAccessFixture()
+        }
+        try {
+            fixture.connection.observeUnderlay("wifi", 0)
+            fixture.connection.start(settings(), runtimeReady = false)
+            assertTrue(createEntered.await(5, TimeUnit.SECONDS))
+            fixture.connection.observeUnderlay("mobile", 0)
+            fixture.connection.start(settings())
+            returnCreate.countDown()
+            assertTrue(pollEntered.await(5, TimeUnit.SECONDS))
+            assertNull(fixture.connection.configFor(settings()))
+            fixture.connection.observeUnderlay("mobile", 0)
+            returnPoll.countDown()
+            waitUntil { fixture.connection.configFor(settings()) != null }
+            assertEquals(1, creates.get())
+            assertEquals(1, fixture.requests.count { it.method == "GET" && it.url.encodedPath.contains("/youtube-access/") })
+        } finally {
+            returnCreate.countDown()
+            returnPoll.countDown()
+            fixture.close()
+        }
+    }
+
+    @Test fun lostInitialResponseReplaysTheRequestAndReconcilesItAfterLossOfTheSameNetwork() = runBlocking {
+        val creates = AtomicInteger()
+        val fixture = Fixture { request ->
+            if (request.method == "POST" && creates.incrementAndGet() == 1) throw java.io.IOException("create response lost")
+            youtubeAccessFixture()
+        }
+        try {
+            fixture.connection.observeUnderlay("mobile", 0)
+            fixture.connection.start(settings())
+            waitUntil { creates.get() == 1 }
+            fixture.connection.observeUnderlay(null, 1)
+            fixture.connection.observeUnderlay("mobile", 1)
+            waitUntil { fixture.connection.configFor(settings()) != null }
+            val attempts = fixture.requests.filter { it.url.encodedPath == "/v1/vpn/youtube-access" }
+            assertEquals(2, attempts.size)
+            val bodies = attempts.map { request -> JSONObject(okio.Buffer().also { request.body!!.writeTo(it) }.readUtf8()) }
+            assertEquals(bodies[0].getString("request_id"), bodies[1].getString("request_id"))
+            assertEquals(1, fixture.requests.count { it.url.encodedPath == "/v1/vpn/youtube-nodes" })
+            assertEquals(1, fixture.requests.count { it.method == "GET" && it.url.encodedPath.contains("/youtube-access/") })
+        } finally { fixture.close() }
+    }
+
+    @Test fun committedReplacementFromOldNetworkIsPolledBeforePublishingOnNewNetwork() = runBlocking {
+        val firstNode = "88223344-2211-4411-8111-111111111111"
+        val nextNode = "99223344-2211-4411-8111-111111111111"
+        val nextGrant = "77223344-2211-4411-8111-111111111111"
+        val creates = AtomicInteger()
+        val probes = AtomicInteger()
+        val replacementEntered = CountDownLatch(1)
+        val returnReplacement = CountDownLatch(1)
+        val pollEntered = CountDownLatch(1)
+        val returnPoll = CountDownLatch(1)
+        val fixture = Fixture(probe = { _, _ -> probes.incrementAndGet() > 2 }) { request ->
+            if (request.url.encodedPath == "/v1/vpn/youtube-access") {
+                if (creates.incrementAndGet() == 1) youtubeAccessFixture().put("node_id", firstNode)
+                else {
+                    replacementEntered.countDown()
+                    check(returnReplacement.await(5, TimeUnit.SECONDS))
+                    youtubeAccessFixture().put("node_id", nextNode).put("grant_id", nextGrant)
+                }
+            } else {
+                if (request.method == "GET") {
+                    pollEntered.countDown()
+                    check(returnPoll.await(5, TimeUnit.SECONDS))
+                }
+                youtubeAccessFixture().put("node_id", nextNode).put("grant_id", nextGrant)
+            }
+        }
+        try {
+            fixture.connection.start(settings())
+            assertTrue(replacementEntered.await(5, TimeUnit.SECONDS))
+            fixture.connection.onNetworkRebound()
+            returnReplacement.countDown()
+            assertTrue(pollEntered.await(5, TimeUnit.SECONDS))
+            assertNull(fixture.connection.configFor(settings()))
+            returnPoll.countDown()
+            waitUntil { fixture.connection.configFor(settings()) != null && probes.get() > 2 }
+            assertEquals(2, creates.get())
+            assertTrue(fixture.requests.any { it.method == "GET" && it.url.encodedPath.endsWith(nextGrant) })
+        } finally {
+            returnReplacement.countDown()
+            returnPoll.countDown()
+            fixture.close()
+        }
     }
 
     @Test fun failedChannelCanSelectANodeMissingFromTheSingleNodeStartupCatalog() = runBlocking {
@@ -649,6 +879,30 @@ class YoutubeConnectionTest {
         } finally { fixture.close() }
     }
 
+    @Test fun blockedGrantReauthorizesAfterExpiryButNotOnNetworkRebound() = runBlocking {
+        val creates = AtomicInteger()
+        val blocked = AtomicInteger()
+        val fixture = Fixture { request ->
+            if (request.url.encodedPath == "/v1/vpn/youtube-access") {
+                if (creates.incrementAndGet() == 1) youtubeAccessFixture("pending")
+                else youtubeAccessFixture().put("grant_id", "77223344-2211-4411-8111-111111111111")
+            } else {
+                blocked.incrementAndGet()
+                youtubeAccessFixture("blocked", System.currentTimeMillis() + 700)
+            }
+        }
+        try {
+            fixture.connection.start(settings())
+            waitUntil { blocked.get() == 1 }
+            fixture.connection.onNetworkRebound()
+            delay(100)
+            assertEquals(1, creates.get())
+            assertNull(fixture.connection.configFor(settings()))
+            waitUntil { creates.get() == 2 && fixture.connection.configFor(settings()) != null }
+            assertEquals(2, creates.get())
+        } finally { fixture.close() }
+    }
+
     @Test fun lateCreateResponseCannotResurrectACancelledAdmission() = runBlocking {
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
@@ -715,6 +969,7 @@ class YoutubeConnectionTest {
         stalled: () -> Int = { 0 },
         repair: suspend (YoutubeConnectionConfig) -> Unit = {},
         logs: Boolean = false,
+        nowMillis: () -> Long = System::currentTimeMillis,
         response: (Request) -> JSONObject,
     ) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
@@ -745,7 +1000,7 @@ class YoutubeConnectionTest {
         }.build()
         val connection = YoutubeConnection(context, scope, repository,
             { BackendApiClient(client, "https://api.example", challengeSigner = { "signature" }) }, { changes.incrementAndGet() },
-            measure, probe, repair, stalled)
+            measure, probe, repair, stalled, nowMillis)
         fun close() { connection.stop(); scope.cancel() }
     }
 }

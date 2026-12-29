@@ -9,4 +9,6 @@ internal data class UnderlyingNetworkSnapshot(
     val details: String,
     val network: android.net.Network? = null,
     val dnsSignature: String = "",
+    // Link metadata can change while the Android Network and its live sockets remain usable.
+    val linkSignature: String = "",
 )

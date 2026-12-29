@@ -10,6 +10,45 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 class VpnNetworkMonitorTest {
+    @Test fun failedDefaultSubscriptionRetriesIndependentlyAndStops() {
+        val scheduler = RecordingScheduler()
+        var attempts = 0
+        var refreshes = 0
+        var closed = 0
+        val registration = VpnNetworkMonitor.registerDefaultWithRetry(scheduler, { refreshes++ }) {
+            if (++attempts < 3) null else AutoCloseable { closed++ }
+        }
+        repeat(4) { scheduler.runPending() }
+        assertEquals(3, attempts)
+        assertEquals(2, refreshes)
+        assertEquals(listOf(1000L, 2000L), scheduler.scheduledDelays)
+        registration.close()
+        registration.close()
+        assertEquals(1, closed)
+
+        val failed = VpnNetworkMonitor.registerDefaultWithRetry(scheduler, { refreshes++ }) {
+            attempts++
+            null
+        }
+        val queued = scheduler.takePending().single()
+        failed.close()
+        queued()
+        assertEquals(4, attempts)
+        assertEquals(2, refreshes)
+    }
+
+    @Test
+    fun `successful registration emits initial absence without an Android callback`() {
+        val scheduler = RecordingScheduler()
+        val emitted = mutableListOf<UnderlyingNetworkAvailability>()
+        val monitor = VpnNetworkMonitor(source = { UnderlyingNetworkObservation(UnderlyingNetworkAvailability.None) },
+            scheduler = scheduler, debounceMillis = 25L, register = { AutoCloseable {} })
+        monitor.start { emitted += it.availability }
+        scheduler.runPending()
+        assertEquals(listOf(UnderlyingNetworkAvailability.None), emitted)
+        monitor.stop()
+    }
+
     @Test
     fun `wake refresh reads immediately and cancels the older debounce`() {
         val scheduler = RecordingScheduler()
@@ -301,7 +340,7 @@ class VpnNetworkMonitorTest {
 
         assertEquals(0, sourceReads.get())
         assertEquals(emptyList<UnderlyingNetworkObservation<UnderlyingNetworkSnapshot>>(), emitted)
-        assertEquals(0, scheduler.scheduleCount)
+        assertEquals(1, scheduler.scheduleCount) // only the cancelled initial sample
     }
 
     @Test

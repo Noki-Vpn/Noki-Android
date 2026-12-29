@@ -6,6 +6,8 @@ import com.noki.vpn.data.AppFilterMode
 import com.noki.vpn.data.DefaultStoredSettingsFactory
 import com.noki.vpn.data.SettingsAtomicUpdate
 import com.noki.vpn.data.MultiHopSettings
+import com.noki.vpn.data.EndpointSelectionMode
+import com.noki.vpn.data.VpnProtocol
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -261,6 +263,25 @@ class VpnSettingsTransactionPolicyTest {
         assertEquals(listOf("candidate.example"), outcome.runtime.advancedSettings.bypassDomains)
         assertEquals(listOf("newer.example"), outcome.persisted.advancedSettings.bypassDomains)
         assertEquals(true, outcome.requiresReapply)
+    }
+
+    @Test
+    fun changingManualProtocolWithoutAPinnedEndpointRejectsTheInFlightCandidate() {
+        val previous = DefaultStoredSettingsFactory.create().let {
+            it.copy(advancedSettings = it.advancedSettings.copy(
+                ruRelayEnabled = false, gamingModeEnabled = false,
+                protocol = VpnProtocol.REALITY, endpointSelectionMode = EndpointSelectionMode.MANUAL,
+                manualEndpointCode = "", manualEndpointGroupKey = "",
+            ))
+        }
+        val desired = previous.copy(advancedSettings = previous.advancedSettings.copy(protocol = VpnProtocol.NAIVE))
+        val candidate = previous.copy(profile = previous.profile.copy(host = "stale.example"))
+        val commit = VpnSettingsTransactionPolicy.commitRuntimeCandidate(
+            previous, previous, candidate, VpnSettingsTransactionPolicy.Result.Accepted, desired,
+        )
+        assertEquals(false, commit.acceptedForActivation)
+        assertTrue(commit.requiresFreshPrepare)
+        assertEquals(desired, commit.persisted)
     }
 
     @Test

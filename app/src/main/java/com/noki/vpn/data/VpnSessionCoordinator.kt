@@ -29,11 +29,13 @@ class VpnSessionCoordinator(
         settings: AdvancedSettings,
         endpointHealth: Map<String, EndpointHealth>,
         rotationIndex: (String) -> Int,
-        startupTcpPrecheck: ((BackendEndpointCandidate) -> Boolean)?,
+        startupTcpPrecheck: ((BackendEndpointCandidate) -> Boolean?)?,
     ) -> EndpointSelector.EndpointSelectionResult)? = null,
     private val onDiagnostic: (String) -> Unit = {},
+    private val recoveryNetwork: (() -> android.net.Network)? = null,
+    private val recoveryNetworkKind: EndpointRankingPolicy.NetworkKind? = null,
     private val measureClientLatencies: suspend (List<ServerLocation>) -> Map<String, Int> = { locations ->
-        if (context == null) emptyMap() else ClientLatencySampler.startup(context).measure(locations)
+        if (context == null) emptyMap() else ClientLatencySampler.startup(context).measure(locations, recoveryNetwork)
     },
 ) {
     private var sessionApi: VpnSessionApi = backendApi
@@ -64,7 +66,7 @@ class VpnSessionCoordinator(
         require(!settings.advancedSettings.ruRelayEnabled) {
             "ru_relay_requires_wireguard_coordinator"
         }
-        val network = context?.let { com.noki.vpn.vpn.AndroidUnderlyingNetworkSource(it).currentSnapshot()?.network }
+        val network = startupNetwork()
         sessionApi = if (backendApi is BackendApiClient && network != null) backendApi.onNetwork(network) else backendApi
         if (settings.advancedSettings.multiHop.enabled) {
             val route = settings.advancedSettings.multiHop
@@ -137,7 +139,11 @@ class VpnSessionCoordinator(
                 else -> profile
             }
         }
-        val visibleNodes = locations.flatMap { it.servers }.filter {
+        val catalogNodes = locations.flatMap { it.servers }
+        EndpointRankingPolicy.requirePinnedServer(settings.userProfile) { id ->
+            catalogNodes.any { it.id == id && it.isOnline && it.weight > 0 }
+        }
+        val visibleNodes = catalogNodes.filter {
             it.id !in sessionSelection.excludedNodeIds && it.locationCode != sessionSelection.excludeLocationCode
         }
         val scopedNodes = visibleNodes.filter {
@@ -198,7 +204,7 @@ class VpnSessionCoordinator(
             if (!deviceSession.session.entryRoute) throw BackendException("entry_route_unavailable", 503)
             deviceSession.session.copy(multiHop = BackendMultiHopSession.atEntry(localRoute))
         } else deviceSession.session
-        val networkKind = context?.let(EndpointSelector::currentNetworkKind)
+        val networkKind = recoveryNetworkKind ?: context?.let(EndpointSelector::currentNetworkKind)
             ?: EndpointRankingPolicy.NetworkKind.OTHER
         val multiHop = settings.advancedSettings.multiHop.enabled
         val selectionSession = if (sessionSelection.excludeNokiNv || session.entryRoute) session.copy(
@@ -206,22 +212,24 @@ class VpnSessionCoordinator(
         ).also { if (it.endpointCandidates.isEmpty()) throw UnusableFreshProfileException() } else session
         val endpointHealth = if (multiHop) emptyMap() else repository.loadEndpointHealth(networkKind)
         val tcpPrecheck = if (multiHop) null else startupTcpPrecheck ?: ::defaultStartupTcpPrecheck
-        val selection = endpointSelectionProvider?.invoke(
-            selectionSession,
-            settings.advancedSettings.copy(multiHop = localRoute ?: settings.advancedSettings.multiHop),
-            endpointHealth,
-            repository::nextEndpointRotationIndex,
-            tcpPrecheck,
-        ) ?: EndpointSelector.selectionForSession(
-            context = requireContext(),
-            session = selectionSession,
-            settings = settings.advancedSettings.copy(multiHop = localRoute ?: settings.advancedSettings.multiHop),
-            endpointHealth = endpointHealth,
-            rotationIndex = repository::nextEndpointRotationIndex,
-            startupTcpPrecheck = tcpPrecheck,
-            networkKind = networkKind,
-            onDiagnostic = onDiagnostic,
-        )
+        val selection = kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
+            endpointSelectionProvider?.invoke(
+                selectionSession,
+                settings.advancedSettings.copy(multiHop = localRoute ?: settings.advancedSettings.multiHop),
+                endpointHealth,
+                repository::nextEndpointRotationIndex,
+                tcpPrecheck,
+            ) ?: EndpointSelector.selectionForSession(
+                context = requireContext(),
+                session = selectionSession,
+                settings = settings.advancedSettings.copy(multiHop = localRoute ?: settings.advancedSettings.multiHop),
+                endpointHealth = endpointHealth,
+                rotationIndex = repository::nextEndpointRotationIndex,
+                startupTcpPrecheck = tcpPrecheck,
+                networkKind = networkKind,
+                onDiagnostic = onDiagnostic,
+            )
+        }
         val endpointOptions = EndpointSelector.optionsFromSession(selectionSession)
         val advancedSettings = EndpointGroupPolicy.settingsAfterSelection(
             settings = settings.advancedSettings.copy(multiHop = localRoute ?: settings.advancedSettings.multiHop),
@@ -386,18 +394,22 @@ class VpnSessionCoordinator(
         return checkNotNull(context) { "Android context is required for this VPN session operation" }
     }
 
-    private fun defaultStartupTcpPrecheck(candidate: BackendEndpointCandidate): Boolean {
-        val network = context?.let { com.noki.vpn.vpn.AndroidUnderlyingNetworkSource(it).currentSnapshot()?.network }
-        return DeviceLatency.measureTcpConnectMs(
+    private fun startupNetwork(): android.net.Network? = recoveryNetwork?.invoke()
+        ?: context?.let { com.noki.vpn.vpn.AndroidUnderlyingNetworkSource(it).currentSnapshot()?.network }
+
+    private fun defaultStartupTcpPrecheck(candidate: BackendEndpointCandidate): Boolean? = DeviceLatency.preflightResult { onSkipped ->
+        val network = startupNetwork()
+        DeviceLatency.measureTcpConnectMs(
             rawHost = candidate.connectionHost(),
             port = candidate.entryPort,
             timeoutMs = startupTcpPrecheckTimeoutMs,
+            onSkipped = onSkipped,
             onDiagnostic = { result ->
                 onDiagnostic("stage=tcp_precheck; endpoint=${candidate.code}; target=${candidate.connectionHost().take(255)}; port=${candidate.entryPort}; timeout_ms=$startupTcpPrecheckTimeoutMs; $result")
             },
             socketFactory = { network?.socketFactory?.createSocket() ?: java.net.Socket() },
             lookup = { host -> network?.getAllByName(host) ?: java.net.InetAddress.getAllByName(host) },
-        ) != null
+        )
     }
 
     private companion object {

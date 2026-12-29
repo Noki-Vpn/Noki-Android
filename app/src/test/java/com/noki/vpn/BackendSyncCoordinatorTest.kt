@@ -46,8 +46,11 @@ class BackendSyncCoordinatorTest {
                 cached
             },
             ruCatalogLoader = { _, _, _ -> error("Disabled RU relay must never be queried") },
+            networkSignature = { error("DIRECT must not prepare RU discovery") },
         )
-        val result = withTimeout(1_000) { coordinator.syncState(request()) }
+        val result = withTimeout(1_000) {
+            coordinator.syncState(request().copy(baseState = AppUiState(isAuthenticated = true)))
+        }
         assertTrue(result.patch.ruForeignNodes.isEmpty())
         assertEquals("user", result.patch.userProfile.username)
     }

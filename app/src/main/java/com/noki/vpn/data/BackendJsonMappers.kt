@@ -162,15 +162,6 @@ internal fun JSONObject.toBackendPlan(): BackendPlan =
         sortOrder = optInt("sort_order", 0),
     )
 
-internal fun JSONObject.toBackendAppNotification(): BackendAppNotification =
-    BackendAppNotification(
-        id = getString("id"),
-        title = optString("title", "Noki"),
-        message = getString("message"),
-        createdAt = optString("created_at"),
-        action = optBackendString("action"),
-    )
-
 internal fun JSONObject.toBackendVpnSession(): BackendVpnSession =
     BackendVpnSessionJsonParser.parse(this)
 
@@ -439,16 +430,6 @@ internal fun JSONArray?.toPlanList(): List<BackendPlan> {
     return buildList {
         for (index in 0 until length()) {
             add(getJSONObject(index).toBackendPlan())
-        }
-    }
-}
-
-internal fun JSONArray?.toAppNotificationList(): List<BackendAppNotification> {
-    if (this == null) return emptyList()
-    return buildList {
-        for (index in 0 until length()) {
-            val item = optJSONObject(index) ?: continue
-            add(item.toBackendAppNotification())
         }
     }
 }
@@ -767,18 +748,22 @@ internal object BackendVpnSessionJsonParser {
 
 }
 
-internal fun JSONObject.toBackendAndroidUpdate(): BackendAndroidUpdate =
-    BackendAndroidUpdate(
-        updateAvailable = optBoolean("update_available", false),
+internal fun JSONObject.toBackendAndroidUpdate(): BackendAndroidUpdate {
+    val available = requireNotNull(opt("update_available") as? Boolean)
+    val forced = opt("is_forced") as? Boolean
+    require(if (available) forced != null else forced != true)
+    return BackendAndroidUpdate(
+        updateAvailable = available,
         versionCode = optBackendLong("version_code"),
         versionName = optBackendString("version_name"),
         releaseNotes = optBackendString("release_notes"),
-        isForced = optBoolean("is_forced", false),
+        isForced = forced == true,
         architecture = optBackendString("architecture"),
         apkUrl = optBackendString("apk_url"),
         apkSha256 = optBackendString("apk_sha256"),
         apkSizeBytes = optBackendLong("apk_size_bytes"),
     )
+}
 
 internal fun JSONObject.optBackendString(name: String): String? {
     if (!has(name) || isNull(name)) return null

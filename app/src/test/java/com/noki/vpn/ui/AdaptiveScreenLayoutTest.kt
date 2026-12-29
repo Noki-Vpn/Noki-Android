@@ -36,6 +36,7 @@ import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.performTouchInput
@@ -1731,11 +1732,12 @@ class AdaptiveScreenLayoutTest {
         for (state in VpnConnectionState.entries) {
             val expected = when (state) {
                 VpnConnectionState.CONNECTED -> Color(0xFF7AE7C7)
-                VpnConnectionState.CONNECTING -> Color(0xFF66C4AA)
+                VpnConnectionState.CONNECTING -> HomeAccentPrimary
                 VpnConnectionState.DISCONNECTED, VpnConnectionState.FAILED -> Color(0xFFFF6B6B)
             }
-            renderHome(base.copy(connectionState = state)).use {
-                val label = homeConnectionStatusLabel(AppLanguage.RU, state, base.connectionReason)
+            val tunnelPresent = state == VpnConnectionState.CONNECTED
+            renderHome(base.copy(connectionState = state, tunPresent = tunnelPresent)).use {
+                val label = homeConnectionStatusLabel(AppLanguage.RU, state, base.connectionReason, tunPresent = tunnelPresent)
                 val bounds = compose.onNodeWithText(label).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
                 saveImage("home-timer-${state.name.lowercase()}")
                 withRenderedBitmap { bitmap ->
@@ -2340,7 +2342,7 @@ class AdaptiveScreenLayoutTest {
             ) }
             for (connected in listOf(false, true)) {
                 val state = base.copy(connectionState = if (connected) com.noki.vpn.data.VpnConnectionState.CONNECTED
-                    else com.noki.vpn.data.VpnConnectionState.DISCONNECTED)
+                    else com.noki.vpn.data.VpnConnectionState.DISCONNECTED, tunPresent = connected)
                 renderHome(state).use {
                     compose.onNodeWithText("Автовыбор").assertIsDisplayed()
                     if (connected) {
@@ -2376,6 +2378,41 @@ class AdaptiveScreenLayoutTest {
         com.noki.vpn.data.AppCampaign("afcbb359-792d-420b-99e9-e9765d6b10f1",
             "e0b0c19d-331b-4d12-8d0b-a38baee03b3e", "poll", "Где вы чаще включаете Noki?",
             "Выберите один вариант", null, listOf("На телефоне", "На компьютере", "На телевизоре"), null, 0, false, true)
+    }
+
+    @Test
+    @Config(qualifiers = "w390dp-h844dp-mdpi")
+    fun campaignBannerOpensOnlyTheTappedWebLinkAndKeepsTheDialog() {
+        val opened = mutableListOf<String>()
+        val handler = object : androidx.compose.ui.platform.UriHandler {
+            override fun openUri(uri: String) { opened.add(uri) }
+        }
+        val banner = poll.copy(kind = "banner", title = "Сайт https://example.com",
+            message = "Инструкция https://example.com/help?lang=ru&v=2, новости https://t.me/example.",
+            options = emptyList())
+        render {
+            androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalUriHandler provides handler) {
+                NokiModalHost { CampaignDialog(banner, AppLanguage.RU, {}, {}, { it }, {}) }
+            }
+        }.use {
+            assertTrue(opened.isEmpty())
+            fun tap(text: String, target: String) {
+                val node = compose.onNodeWithText(text)
+                val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+                node.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(layouts) }
+                val point = layouts.single().getBoundingBox(text.indexOf(target) + 1).center
+                node.performTouchInput { click(point) }
+                compose.waitForIdle()
+            }
+            saveImage("campaign-links", includeDialogs = true)
+            tap(banner.message, "новости")
+            assertEquals(emptyList<String>(), opened)
+            tap(banner.message, "t.me")
+            tap(banner.message, "help")
+            tap(banner.title, "example")
+            assertEquals(listOf("https://t.me/example", "https://example.com/help?lang=ru&v=2", "https://example.com"), opened)
+            compose.onNodeWithText("Закрыть").assertIsDisplayed()
+        }
     }
 
     @Test

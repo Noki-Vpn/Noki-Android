@@ -74,7 +74,7 @@ class FcmRegistrationStatePolicyTest {
     @Test
     fun failedRegistrationClearsMarkerAndAuthenticatedPollingRetries() {
         val registrar = File("src/main/java/com/noki/vpn/FcmTokenRegistrar.kt").readText()
-        val polling = File("src/main/java/com/noki/vpn/LogNotificationUiActions.kt").readText()
+        val polling = File("src/main/java/com/noki/vpn/AppNotificationPoller.kt").readText()
 
         assertTrue(
             Regex(
@@ -83,12 +83,8 @@ class FcmRegistrationStatePolicyTest {
         )
         assertTrue(registrar.contains("addOnFailureListener"))
         assertTrue(registrar.contains("fcm_token_fetch_failed"))
-        assertTrue(
-            polling.contains(
-                """if (!repository.isFcmPushRegistered()) {
-                syncFcmTokenIfAvailable()
-            }""",
-            ),
-        )
+        assertTrue(polling.contains("repository.isFcmPushRegistered(session.backendDeviceId)"))
+        assertTrue(polling.contains("FcmTokenRegistrar.syncCurrentTokenIfAvailable"))
+        assertFalse(polling.contains("backendApi.appNotifications("))
     }
 }

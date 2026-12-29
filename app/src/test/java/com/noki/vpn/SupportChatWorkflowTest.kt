@@ -358,6 +358,10 @@ class SupportChatWorkflowTest {
         assertFalse(f.state.supportChat.isLoadingOlder)
         assertNotNull(f.state.supportChat.error)
         assertFalse(f.state.supportChat.error!!.contains("private upstream"))
+        f.loadResponse = { throw BackendException("private upstream detail", 418) }
+        f.workflow.refresh(); yield()
+        assertTrue(f.state.supportChat.error!!.contains("HTTP-418"))
+        assertFalse(f.state.supportChat.error!!.contains("private upstream"))
         f.loadResponse = { page(1) }
         f.workflow.refresh(); yield()
         assertTrue(f.state.supportChat.hasLoaded)

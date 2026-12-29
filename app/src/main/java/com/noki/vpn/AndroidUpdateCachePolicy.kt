@@ -1,19 +1,30 @@
 package com.noki.vpn
 
 import java.io.File
+import java.security.MessageDigest
+import java.util.Locale
 
 internal object AndroidUpdateCachePolicy {
+    private val cacheName = Regex("""Noki-([0-9]+)-[A-Za-z0-9._-]+-[a-f0-9]{64}\.apk""")
+
     fun clearInstalledApks(context: android.content.Context) {
-        val version = BuildConfig.VERSION_NAME
         File(context.cacheDir, "android_updates").listFiles()
-            ?.filter { shouldDeleteCachedApk(it, version) }
+            ?.filter { shouldDeleteCachedApk(it) }
             ?.forEach { it.delete() }
     }
 
+    fun offerDigest(update: AndroidUpdateInfo, deviceId: String): String {
+        val identity = listOf(update.versionCode.toString(), update.versionName, update.architecture,
+            update.apkUrl, update.apkSha256.orEmpty().trim().lowercase(Locale.ROOT),
+            update.apkSizeBytes?.toString().orEmpty(), deviceId)
+            .joinToString("") { "${it.length}:$it" }
+        return MessageDigest.getInstance("SHA-256").digest(identity.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+    }
+
     fun fileName(update: AndroidUpdateInfo): String {
-        val safeVersion = update.versionName.replace(Regex("[^A-Za-z0-9._-]"), "_")
-        val safeArchitecture = update.architecture.replace(Regex("[^A-Za-z0-9._-]"), "_")
-        return "Noki Vpn-$safeVersion-$safeArchitecture.apk"
+        val abi = update.architecture.replace(Regex("[^A-Za-z0-9._-]"), "_").take(32).ifEmpty { "universal" }
+        return "Noki-${update.versionCode}-$abi-${offerDigest(update, deviceId = "")}.apk"
     }
 
     fun cachedVersionName(fileName: String): String? {
@@ -33,11 +44,14 @@ internal object AndroidUpdateCachePolicy {
         }
     }
 
-    fun shouldDeleteCachedApk(file: File, currentVersionName: String): Boolean {
+    private fun shouldDeleteCachedApk(file: File): Boolean {
         val name = file.name.removeSuffix(".part")
         if (!file.isFile || !name.endsWith(".apk", ignoreCase = true)) return false
-        val versionName = cachedVersionName(name) ?: return true
-        return compareVersionNames(versionName, currentVersionName) <= 0
+        // A running worker can only download a versionCode newer than this installation.
+        val code = cacheName.matchEntire(name)?.groupValues?.get(1)?.toLongOrNull()
+        if (code != null) return code <= BuildConfig.VERSION_CODE.toLong()
+        val legacyName = cachedVersionName(name) ?: return false
+        return compareVersionNames(legacyName, BuildConfig.VERSION_NAME) <= 0
     }
 
     fun compareVersionNames(left: String, right: String): Int {

@@ -2,6 +2,7 @@ package com.noki.vpn
 
 import com.noki.vpn.data.BackendException
 import com.noki.vpn.data.PendingLogoutRevocationWorker
+import com.noki.vpn.data.SettingsUnavailableException
 import com.noki.vpn.data.WireGuardKeyStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
@@ -12,7 +13,17 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal fun AppUiRuntime.logout() {
-    val notificationHistorySettings = repository.load()
+    vpnPreparationJob?.cancel()
+    val notificationHistorySettings = try {
+        repository.load().also { authSessionCoordinator.clear() }
+    } catch (_: SettingsUnavailableException) {
+        showSettingsUnavailable()
+        return
+    }
+    runCatching {
+        AppBroadcastNotifier.cancelForSession(application, notificationHistorySettings.userProfile.backendUserId,
+            notificationHistorySettings.backendDeviceId)
+    }
     accountSecurityUiWorkflow.invalidate()
     paymentCheckoutWorkflow.invalidate()
     supportChatWorkflow.invalidate()
@@ -55,7 +66,6 @@ internal fun AppUiRuntime.logout() {
                 errorType = error.javaClass.simpleName,
             )
         }
-    authSessionCoordinator.clear()
     repository.clearAppNotificationHistory(notificationHistorySettings)
     FcmTokenRegistrar.cancelPendingRegistration(repository)
     runCatching { PendingLogoutRevocationWorker.enqueue(application) }
@@ -198,7 +208,13 @@ internal fun AppUiRuntime.authenticatedSessionCoordinator(): AuthenticatedSessio
         publishAuthenticatedState = { state ->
             supportChatWorkflow.invalidate()
             persistBackendState(state)
-            applyAndPersist(state.copy(supportChat = SupportChatState()))
+            // Stopping AUTH_TEMP runs concurrently with the account bootstrap.
+            applyAndPersist(withVpnSnapshot(state.copy(supportChat = SupportChatState())))
+        },
+        onBootstrapDeferred = { error ->
+            recordAppLog("backend", level = "error", message = "login_bootstrap_deferred",
+                errorType = AppErrorMapper.readableErrorType(error))
+            launchBackendRefresh(BackendRefreshTrigger.Initial)
         },
     )
 }

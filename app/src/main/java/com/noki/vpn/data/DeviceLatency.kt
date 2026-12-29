@@ -26,45 +26,103 @@ object DeviceLatency {
         return measureTcpConnectMs(rawHost, port, timeoutMs, onDiagnostic = {})
     }
 
+    // Local saturation did not test this port. Keep it as a last resort, without a health penalty.
+    internal fun preflightResult(measure: (onSkipped: () -> Unit) -> Int?): Boolean? {
+        var skipped = false
+        val latency = measure { skipped = true }
+        return if (skipped) null else latency != null
+    }
+
     internal fun measureTcpConnectMs(
         rawHost: String,
         port: Int,
         timeoutMs: Int,
         onDiagnostic: (String) -> Unit,
+        onSkipped: () -> Unit = {},
         socketFactory: () -> Socket = ::Socket,
         lookup: (String) -> Array<InetAddress> = InetAddress::getAllByName,
     ): Int? {
         val started = System.nanoTime()
-        fun report(result: String) = onDiagnostic(
-            "result=$result; elapsed_ms=${(System.nanoTime() - started) / 1_000_000L}",
-        )
+        fun report(result: String) {
+            if (result == "dns_queue_timeout" || result == "dns_executor_rejected" || result == "tcp_queue_full") onSkipped()
+            onDiagnostic("result=$result; elapsed_ms=${(System.nanoTime() - started) / 1_000_000L}")
+        }
         val host = normalizeHost(rawHost) ?: run { report("invalid_host"); return null }
         val safePort = port.coerceIn(1, 65535)
-        val safeTimeout = timeoutMs.coerceIn(250, 5000)
+        val safeTimeout = timeoutMs.coerceIn(1, 5000)
         var dnsFailure = "dns_no_address"
-        val address = resolveAddress(host, safeTimeout, onFailure = { dnsFailure = it }, lookup = lookup)
-            ?: run { report(dnsFailure); return null }
-        val resolutionMs = (System.nanoTime() - started) / 1_000_000L
-        if (resolutionMs >= safeTimeout) { report("dns_timeout"); return null }
-        return try {
-            socketFactory().use { socket ->
-                socket.connect(
-                    InetSocketAddress(address, safePort),
-                    (safeTimeout - resolutionMs).toInt().coerceAtLeast(1),
-                )
+        val resolved = resolveAddresses(host, safeTimeout, onFailure = { dnsFailure = it }, lookup = lookup)
+            ?.takeIf { it.isNotEmpty() } ?: run { report(dnsFailure); return null }
+        // Try both families and subsequent A/AAAA records under one overall deadline. A black-holed
+        // first address must not consume the whole preflight budget while another address is usable.
+        val primary = resolved.filter { (it is Inet4Address) == (resolved.first() is Inet4Address) }
+        val secondary = resolved.filter { (it is Inet4Address) != (resolved.first() is Inet4Address) }
+        val addresses = buildList {
+            repeat(maxOf(primary.size, secondary.size)) { index ->
+                primary.getOrNull(index)?.let(::add)
+                secondary.getOrNull(index)?.let(::add)
             }
-            ((System.nanoTime() - started) / 1_000_000L).toInt().coerceAtLeast(1).also { report("connected") }
-        } catch (error: IOException) {
-            report(tcpFailureReason(error))
-            null
-        } catch (_: SecurityException) {
-            report("permission_denied")
-            null
-        } catch (_: IllegalArgumentException) {
-            report("invalid_address")
-            null
         }
+        val deadline = started + TimeUnit.MILLISECONDS.toNanos(safeTimeout.toLong())
+        val done = java.util.concurrent.ExecutorCompletionService<String>(tcpWorkers)
+        val submitted = mutableListOf<java.util.concurrent.Future<String>>()
+        val active = java.util.concurrent.ConcurrentHashMap.newKeySet<Socket>()
+        var next = 0
+        var pending = 0
+        var staggerAt = started
+        var failure = "tcp_timeout"
+        try {
+            while (pending != 0 || next < addresses.size) {
+                val now = System.nanoTime()
+                if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                if (now >= deadline) break
+                val canLaunch = pending < 4 && next < addresses.size
+                if (canLaunch && (pending == 0 || now >= staggerAt)) {
+                    val address = addresses[next++]
+                    submitted += done.submit(java.util.concurrent.Callable {
+                        try {
+                            socketFactory().use { socket ->
+                                active.add(socket)
+                                val remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())
+                                if (remaining <= 0L || Thread.currentThread().isInterrupted) return@Callable "tcp_timeout"
+                                socket.connect(InetSocketAddress(address, safePort), remaining.toInt())
+                            }
+                            "connected"
+                        } catch (e: IOException) { tcpFailureReason(e) }
+                        catch (_: SecurityException) { "permission_denied" }
+                        catch (_: IllegalArgumentException) { "invalid_address" }
+                    })
+                    pending++
+                    staggerAt = now + 60_000_000L
+                    continue
+                }
+                val until = if (canLaunch) minOf(staggerAt, deadline) else deadline
+                val result = done.poll(until - now, TimeUnit.NANOSECONDS) ?: continue
+                pending--
+                failure = result.get()
+                if (failure == "connected" && System.nanoTime() <= deadline) {
+                    report(failure)
+                    return ((System.nanoTime() - started) / 1_000_000L).toInt().coerceAtLeast(1)
+                }
+            }
+            report(if (pending > 0 || failure == "connected") "tcp_timeout" else failure)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            report("tcp_interrupted")
+        } catch (_: RejectedExecutionException) {
+            report("tcp_queue_full")
+        } catch (error: ExecutionException) {
+            throw error.cause ?: error
+        } finally {
+            submitted.forEach { it.cancel(true) }
+            active.forEach { socket -> runCatching { socket.close() } }
+        }
+        return null
     }
+
+    private val tcpWorkers = ThreadPoolExecutor(12, 12, 15, TimeUnit.SECONDS, ArrayBlockingQueue(24)) { task ->
+        Thread(task, "NokiLatencyCheck").apply { isDaemon = true }
+    }.apply { allowCoreThreadTimeOut(true) }
 
     internal fun tcpFailureReason(error: IOException): String = when (error) {
         is SocketTimeoutException -> "tcp_timeout"
@@ -122,13 +180,22 @@ object DeviceLatency {
         timeoutMs: Int,
         onFailure: (String) -> Unit = {},
         lookup: (String) -> Array<InetAddress> = InetAddress::getAllByName,
-    ): InetAddress? {
+    ): InetAddress? = resolveAddresses(host, timeoutMs, onFailure, lookup)?.let { addresses ->
+        addresses.firstOrNull { it is Inet4Address } ?: addresses.firstOrNull()
+    }
+
+    private fun resolveAddresses(
+        host: String,
+        timeoutMs: Int,
+        onFailure: (String) -> Unit = {},
+        lookup: (String) -> Array<InetAddress> = InetAddress::getAllByName,
+    ): List<InetAddress>? {
         val octets = host.split('.')
         if (octets.size == 4 && octets.all { part ->
                 part.isNotEmpty() && part.all { it in '0'..'9' } &&
                     part.toIntOrNull()?.let { it in 0..255 } == true
             }) {
-            return InetAddress.getByAddress(octets.map { it.toInt().toByte() }.toByteArray())
+            return listOf(InetAddress.getByAddress(octets.map { it.toInt().toByte() }.toByteArray()))
         }
         val safeTimeoutMs = timeoutMs.coerceIn(1, 5_000)
         val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(safeTimeoutMs.toLong())
@@ -160,7 +227,7 @@ object DeviceLatency {
             val remainingNanos = deadlineNanos - System.nanoTime()
             if (remainingNanos <= 0L) { onFailure("dns_timeout"); return null }
             val addresses = lookupTask.get(remainingNanos, TimeUnit.NANOSECONDS)
-            addresses.firstOrNull { it is Inet4Address } ?: addresses.firstOrNull()
+            addresses.distinct()
         } catch (_: TimeoutException) {
             onFailure("dns_timeout")
             null

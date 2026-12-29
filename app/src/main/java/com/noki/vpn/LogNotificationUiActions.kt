@@ -1,7 +1,10 @@
 package com.noki.vpn
 
 import android.os.SystemClock
-import com.noki.vpn.data.AuthRefreshRejectedException
+import com.noki.vpn.data.SettingsUnavailableException
+import com.noki.vpn.data.VpnConnectionState
+import com.noki.vpn.vpn.AppVpnService
+import com.noki.vpn.vpn.VpnRuntimeMode
 import com.noki.vpn.data.AndroidDeviceInfo
 import com.noki.vpn.data.AppDiagnosticLogPolicy
 import com.noki.vpn.data.AppCampaign
@@ -39,7 +42,13 @@ internal fun manualLogUploadAction(
 }
 
 internal fun AppUiRuntime.refreshAppNotificationHistoryState() {
-    val history = repository.loadAppNotificationHistoryState()
+    if (!uiState.isReady || uiState.settingsUnavailable) return
+    val history = try {
+        repository.loadAppNotificationHistoryState()
+    } catch (_: SettingsUnavailableException) {
+        showSettingsUnavailable()
+        return
+    }
     uiState = uiState.copy(
         appNotificationHistory = history.notifications,
         hasUnreadAppNotifications = history.hasUnread,
@@ -47,7 +56,12 @@ internal fun AppUiRuntime.refreshAppNotificationHistoryState() {
 }
 
 internal fun AppUiRuntime.handleAppNotificationAction(action: String?, nonce: String?) {
-    val settings = repository.load()
+    val settings = try {
+        repository.load()
+    } catch (_: SettingsUnavailableException) {
+        showSettingsUnavailable()
+        return
+    }
     if (AppNotificationAction.parse(action) == AppNotificationAction.OpenSupportChat &&
         (!uiState.isAuthenticated || !settings.isAuthenticated ||
             uiState.userProfile.backendUserId != settings.userProfile.backendUserId)
@@ -69,7 +83,12 @@ internal fun AppUiRuntime.handleAppNotificationAction(action: String?, nonce: St
 }
 
 internal fun AppUiRuntime.openAppNotificationHistory() {
-    val history = repository.openAppNotificationHistory()
+    val history = try {
+        repository.openAppNotificationHistory()
+    } catch (_: SettingsUnavailableException) {
+        showSettingsUnavailable()
+        return
+    }
     uiState = uiState.copy(
         appNotificationHistory = history.notifications,
         hasUnreadAppNotifications = history.hasUnread,
@@ -77,7 +96,12 @@ internal fun AppUiRuntime.openAppNotificationHistory() {
 }
 
 internal fun AppUiRuntime.deleteAppNotification(notificationId: String) {
-    val history = repository.deleteAppNotification(notificationId)
+    val history = try {
+        repository.deleteAppNotification(notificationId)
+    } catch (_: SettingsUnavailableException) {
+        showSettingsUnavailable()
+        return
+    }
     uiState = uiState.copy(
         appNotificationHistory = history.notifications,
         hasUnreadAppNotifications = history.hasUnread,
@@ -170,10 +194,8 @@ internal fun AppUiRuntime.uploadLocalLogs() {
         val ownerJob = currentCoroutineContext()[Job]
             ?: error("Log upload coroutine has no Job")
         try {
-            val logsText = withContext(Dispatchers.IO) { appLogUploadCoordinator.captureLogs() }
             appLogUploadCoordinator.uploadManual(
                 context = appLogUploadContext(attempt.accessToken),
-                logsText = logsText,
             )
             if (!isCurrentLogUpload(ownerJob, attempt)) return@launch
             recordAppLog("support", message = "local_logs_uploaded")
@@ -242,13 +264,11 @@ internal fun AppUiRuntime.maybeUploadLogsAutomatically() {
             ) {
                 return@launch
             }
-            val logsText = withContext(Dispatchers.IO) { appLogUploadCoordinator.captureLogs() }
             if (!authSessionCoordinator.isCurrent(attempt) ||
                 !AppDiagnosticLogPolicy.shouldUploadAutomatically(repository.load().advancedSettings)
             ) return@launch
             appLogUploadCoordinator.uploadAutomatic(
                 context = appLogUploadContext(attempt.accessToken),
-                logsText = logsText,
             )
             if (isCurrentLogUpload(ownerJob, attempt)) {
                 recordAppLog("support", message = "automatic_logs_uploaded")
@@ -350,34 +370,38 @@ internal fun AppUiRuntime.elapsedSince(startedAtMs: Long): Long {
     return (SystemClock.elapsedRealtime() - startedAtMs).coerceAtLeast(0L)
 }
 
+internal fun serviceOwnsNotificationPolling(state: VpnConnectionState, runtimeMode: VpnRuntimeMode): Boolean =
+    state == VpnConnectionState.CONNECTED && runtimeMode == VpnRuntimeMode.ACCOUNT
+
+private fun uiOwnsNotificationPolling(): Boolean {
+    val live = AppVpnService.liveRuntimeState()
+    return !serviceOwnsNotificationPolling(live.state, live.runtimeMode)
+}
+
 internal fun AppUiRuntime.startAppNotificationPolling() {
     if (appNotificationPollJob?.isActive == true) return
     val app = application
     appNotificationPollJob = scope.launch {
+        // Login/startup already request a fresh FCM token. Only retry after a full tick.
+        refreshAppNotificationHistoryState()
         while (isActive) {
-            if (authSessionCoordinator.snapshot().accessToken.isNullOrBlank() || !uiState.isAuthenticated) break
-            if (!repository.isFcmPushRegistered()) {
-                syncFcmTokenIfAvailable()
-            }
+            delay(APP_NOTIFICATION_POLL_INTERVAL_MS)
+            val attempt = authSessionCoordinator.attempt() ?: break
+            if (!uiState.isAuthenticated || uiState.settingsUnavailable) break
             try {
-                authSessionCoordinator.run { token ->
-                    AppNotificationPoller.pollOnce(
-                        context = app,
-                        repository = repository,
-                        backendApi = backendApi,
-                        token = token,
-                    )
+                AppNotificationPoller.retryRegistrationIfNeeded(app, repository, backendApi) {
+                    isActive && authSessionCoordinator.isCurrent(attempt) && uiOwnsNotificationPolling()
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: AuthRefreshRejectedException) {
-                logout()
+            } catch (_: SettingsUnavailableException) {
+                if (isActive && authSessionCoordinator.isCurrent(attempt)) showSettingsUnavailable()
                 return@launch
             } catch (_: Exception) {
                 Unit
             }
+            if (!isActive || !authSessionCoordinator.isCurrent(attempt)) continue
             refreshAppNotificationHistoryState()
-            delay(APP_NOTIFICATION_POLL_INTERVAL_MS)
         }
     }
 }

@@ -193,6 +193,7 @@ data class VlessProfile(
     val entryRoute: Boolean = false,
     val entryRouteExpiresAt: Long? = null,
     val ipv6EgressAvailable: Boolean = false,
+    val ipv6CapabilityCheckedAtMillis: Long = 0L,
 ) {
     internal fun entryRouteExit(): String? = if (entryRoute) multiHop?.exitNodeId.orEmpty() else null
 }
@@ -268,6 +269,9 @@ data class UserProfile(
             return code.equals("free", ignoreCase = true) ||
                 code.startsWith("free_", ignoreCase = true) || code.startsWith("free-", ignoreCase = true)
         }
+
+    val freeTrafficLimitReached: Boolean
+        get() = !freeLocationsOnly && isFreePlan && subscriptionStatus.equals("limited", ignoreCase = true)
 }
 
 data class VpnIncidentReport(

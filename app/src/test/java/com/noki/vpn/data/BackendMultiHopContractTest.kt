@@ -80,7 +80,7 @@ class BackendMultiHopContractTest {
     private fun fixture(): JSONObject = contractFixture("multihop_session_v2.json")
 
     @Test
-    fun `v2 transports dial only entry while keeping exit authentication and Russian DIRECT`() {
+    fun `v2 transports dial only entry with exit authentication and explicit VPN before Russian DIRECT`() {
         val payload = fixture()
         payload.getJSONArray("endpoint_candidates").getJSONObject(2).put("request_host", "exit-front.example")
         val session = BackendVpnSessionJsonParser.parse(payload)
@@ -88,7 +88,8 @@ class BackendMultiHopContractTest {
         val settings = AdvancedSettings(multiHop = route.selection,
             alwaysOnDomains = listOf("domain:russian.example"),
             bypassDomains = listOf(DomainRulePolicy.RUSSIAN_RESOURCES_RULE))
-        val geosite = GeositeAssetTest.snapshot("CATEGORY-RU" to listOf(GeositeAssetTest.domain(2, "russian.example")))
+        val geosite = GeositeAssetTest.snapshot("CATEGORY-RU" to listOf(
+            GeositeAssetTest.domain(2, "russian.example"), GeositeAssetTest.domain(2, "ordinary-ru.example")))
         for (candidate in session.endpointCandidates) {
             val profile = EndpointSelector.profileFromCandidate(session, candidate)
             assertTrue(VpnProfileValidator.isUsable(profile, settings))
@@ -114,13 +115,32 @@ class BackendMultiHopContractTest {
                 assertEquals(candidate.path, outbound.getJSONObject("transport").getString("path"))
             }
             val rules = config.getJSONObject("route").getJSONArray("rules")
-            val russian = (0 until rules.length()).map(rules::getJSONObject).first {
-                it.optJSONArray("domain_suffix")?.optString(0) == "russian.example"
+            val traffic = (0 until rules.length()).map(rules::getJSONObject)
+            val protected = traffic.indexOfFirst {
+                it.optString("outbound") == "proxy" &&
+                    it.optJSONArray("domain_suffix")?.toString() == "[\"russian.example\"]"
             }
-            assertEquals("direct", russian.getString("outbound"))
-            assertEquals("proxy", rules.getJSONObject(rules.length() - 1).getString("outbound"))
+            val russian = traffic.indexOfFirst {
+                it.optString("outbound") == "direct" &&
+                    it.optJSONArray("domain_suffix")?.toString()?.contains("ordinary-ru.example") == true
+            }
+            assertTrue(protected in 0 until russian)
+            assertTrue(traffic[russian].getJSONArray("domain_suffix").toString().contains("russian.example"))
             assertEquals("proxy", config.getJSONObject("route").getString("final"))
-            assertEquals("proxy", config.getJSONObject("dns").getJSONArray("servers").getJSONObject(0).getString("detour"))
+            val dns = config.getJSONObject("dns")
+            val dnsRules = dns.getJSONArray("rules")
+            val dnsRows = (0 until dnsRules.length()).map(dnsRules::getJSONObject)
+            val protectedDns = dnsRows.indexOfFirst {
+                it.optString("server") == "noki-node-dns" &&
+                    it.optJSONArray("domain_suffix")?.toString() == "[\"russian.example\"]"
+            }
+            val russianDns = dnsRows.indexOfFirst {
+                it.optString("server") == "bootstrap" &&
+                    it.optJSONArray("domain_suffix")?.toString()?.contains("ordinary-ru.example") == true
+            }
+            assertTrue(protectedDns in 0 until russianDns)
+            assertTrue(dnsRows[russianDns].getJSONArray("domain_suffix").toString().contains("russian.example"))
+            assertEquals("proxy", dns.getJSONArray("servers").getJSONObject(0).getString("detour"))
             for (unsafe in listOf(profile.copy(host = "exit.example"), profile.copy(port = "443"),
                     profile.copy(multiHop = null), profile.copy(allowInsecure = true))) {
                 assertFalse(VpnProfileValidator.isUsable(unsafe, settings))

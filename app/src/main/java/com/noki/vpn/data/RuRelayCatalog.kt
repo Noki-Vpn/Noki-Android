@@ -1,5 +1,6 @@
 package com.noki.vpn.data
 
+import java.security.MessageDigest
 import java.util.Locale
 import org.json.JSONObject
 
@@ -17,6 +18,7 @@ data class RuRelayCatalogEntry(
     val probeIp: String? = null,
     val wireguardEndpoint: String? = null,
     val wireguardDualStackAvailable: Boolean = false,
+    val exitRttMs: Map<String, Int> = emptyMap(),
 )
 
 /** Eligible physical overlay participants; no location or proxy listener is invented. */
@@ -50,6 +52,63 @@ data class RuRelayCatalog(
     val foreignNodes: List<RuForeignNode> = emptyList(),
 )
 
+/** Single-use discovery from the UI. Never carries a selected route, a key or a grant. */
+internal object RecentRuRelayCatalog {
+    private const val MAX_AGE_MS = 15_000L
+    class Snapshot(val startedAt: Long, val network: String, private val audience: ByteArray, val catalog: RuRelayCatalog) {
+        fun matches(settings: StoredSettings, signature: String?, now: Long): Boolean {
+            if (network != signature || now - startedAt !in 0 until MAX_AGE_MS ||
+                !settings.isAuthenticated || !settings.advancedSettings.ruRelayEnabled) return false
+            val expected = audience(settings.backendAccessToken ?: return false, settings.backendDeviceId,
+                settings.backendDeviceKey, settings.backendDeviceAccessRole, settings.userProfile)
+            return audience.contentEquals(expected)
+        }
+    }
+
+    // Scoped to the current start. This is never published in the UI cache.
+    fun standby(settings: StoredSettings, network: String?, startedAt: Long, catalog: RuRelayCatalog): Snapshot? {
+        if (network.isNullOrBlank() || network == "none") return null
+        return Snapshot(startedAt, network, audience(settings.backendAccessToken ?: return null,
+            settings.backendDeviceId, settings.backendDeviceKey, settings.backendDeviceAccessRole, settings.userProfile), catalog)
+    }
+    private var latest: Snapshot? = null
+    private var generation = 0L
+
+    // Keep no bearer token or user details in the process-wide slot.
+    private fun audience(token: String, device: String, deviceKey: String, role: String, profile: UserProfile): ByteArray =
+        MessageDigest.getInstance("SHA-256").digest(org.json.JSONArray(listOf(
+            token, device, deviceKey, role, profile.backendUserId, profile.selectedPlanCode.code,
+            profile.selectedPlanCodeRaw, profile.selectedPlanTier, profile.subscriptionStatus, profile.subscriptionExpiresAt,
+            profile.freeLocationsOnly, profile.sharedFreeOnly, profile.freeTrafficLimitReached,
+        )).toString().toByteArray())
+
+    @Synchronized
+    fun invalidate(): Long {
+        latest = null
+        return ++generation
+    }
+
+    @Synchronized
+    fun remember(request: Long, startedAt: Long, network: String, token: String,
+                 device: BackendDevice, profile: UserProfile, catalog: RuRelayCatalog) {
+        if (request != generation || network.isBlank() || network == "none" || token.isBlank() ||
+            !device.isActive || device.id.isBlank() || device.deviceKey.isBlank() ||
+            device.accessRole.isBlank() || profile.backendUserId.isBlank() ||
+            catalog.routeVersion != 1 || catalog.entryNodeId != null || catalog.exitNodeId != null ||
+            catalog.relays.none { it.available && it.pairReady && it.selectionWeight > 0 } ||
+            catalog.foreignNodes.none { it.selectionWeight > 0 }) return
+        latest = Snapshot(startedAt, network, audience(token, device.id, device.deviceKey, device.accessRole, profile), catalog)
+    }
+
+    @Synchronized
+    fun take(settings: StoredSettings, network: String?, now: Long): Snapshot? {
+        val hit = latest
+        invalidate() // A slower, in-flight refresh must not repopulate the slot after a start.
+        if (settings.userProfile.serverSelectionMode == ServerSelectionMode.SERVER) return null
+        return hit?.takeIf { it.matches(settings, network, now) }
+    }
+}
+
 object RuRelayCatalogJsonParser {
     fun parse(json: JSONObject, expectedExitNodeId: String?, expectedEntryNodeId: String? = null,
               expectedRouteVersion: Int = 1): RuRelayCatalog {
@@ -81,10 +140,17 @@ object RuRelayCatalogJsonParser {
             require(name.isNotEmpty() && countryCode == "RU") { "ru_relay_catalog_entry_invalid" }
             require(available || unavailableReason != null) { "ru_relay_catalog_reason_missing" }
             val probePort = item.optInt("probe_port", 0).takeIf { probeHost != null && it in 1..65535 }
+            val samples = item.optJSONObject("exit_rtt_ms")
+            val exitRttMs = if (samples == null || !available || !pairReady) emptyMap() else buildMap {
+                for (exit in samples.keys()) {
+                    val ms = samples.opt(exit) as? Int ?: continue
+                    if (ms in 1..3000) put(exit, ms)
+                }
+            }
             RuRelayCatalogEntry(id, name, countryCode, available, unavailableReason, probeHost, probePort, pairReady,
                 item.selectionWeight(), item.optBackendString("metrics_at"),
                 item.optBackendString("probe_ip")?.takeIf { available && pairReady }, item.optBackendString("wireguard_endpoint"),
-                wireguardDualStackAvailable = item.opt("wireguard_dual_stack_available") == true)
+                wireguardDualStackAvailable = item.opt("wireguard_dual_stack_available") == true, exitRttMs = exitRttMs)
         }
         require(relays.map { it.id }.toSet().size == relays.size) { "ru_relay_catalog_duplicate" }
         require(exitNodeId != null || json.optJSONArray("foreign_nodes") != null) { "ru_foreign_nodes_missing" }

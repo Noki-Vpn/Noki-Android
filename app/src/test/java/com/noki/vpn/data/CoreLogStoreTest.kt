@@ -72,6 +72,18 @@ class CoreLogStoreTest {
         assertNull(CoreLogStore.summarize("${CoreLogStore.PREFIX}error unsupported raw input", "info"))
     }
 
+    @Test fun connectionErrorsKeepOnlyTheFailureCategoryAndKnownTag() {
+        val prefix = "${CoreLogStore.PREFIX}error "
+        for (cause in listOf("missing IPv6 local address", "missing IPv4 local address",
+            "network is unreachable", "no route to host", "cannot assign requested address", "no available network interface")) {
+            val raw = "${prefix}endpoint/wireguard[youtube-ru]: connection to [2001:db8::1]:443: $cause token=secret"
+            assertEquals("error endpoint/wireguard[youtube-ru] ${cause.lowercase()}", CoreLogStore.summarize(raw, "error"))
+            assertNull(CoreLogStore.summarize(raw, "off"))
+        }
+        assertEquals("error router outbound not found", CoreLogStore.summarize(
+            "${prefix}router: connection to example.com:443: outbound not found: private-tag", "error"))
+    }
+
     @Test fun exportRollsTheBoundedTailIntoTwoFiles() {
         val settings = settings()
         val owner = store.attach(settings, {}, {})

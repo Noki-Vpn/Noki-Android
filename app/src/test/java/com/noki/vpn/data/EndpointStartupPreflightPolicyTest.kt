@@ -7,6 +7,44 @@ import org.junit.Test
 
 class EndpointStartupPreflightPolicyTest {
     @Test
+    fun localQueueSaturationOnlyKeepsAnUntestedPortAsAnUnpenalizedFallback() {
+        fun select(fallback: Boolean?) = EndpointStartupPreflightPolicy.selectWithTcpPrecheck(
+            listOf(tcpCandidate("a"), tcpCandidate("b")), emptyMap(),
+            EndpointRankingPolicy.NetworkKind.WIFI, 0L, { 0 },
+            canReach = { candidate ->
+                if (candidate.code == "a") DeviceLatency.preflightResult { skipped -> skipped(); null }
+                else fallback
+            },
+        )
+        val verified = select(true)
+        assertEquals("b", verified.selected?.code)
+        assertTrue(verified.failedTcpCodes.isEmpty())
+        assertTrue(verified.hasReachablePrecheck)
+        val fallback = select(false)
+        assertEquals("a", fallback.selected?.code)
+        assertEquals(listOf("b"), fallback.failedTcpCodes)
+        assertFalse(fallback.shouldPenalizeFailedTcp)
+        assertFalse(fallback.hasReachablePrecheck)
+    }
+
+    @Test
+    fun actualTcpTimeoutNeverBecomesAnUntestedFallback() {
+        val checked = mutableListOf<String>()
+        val result = EndpointStartupPreflightPolicy.selectWithTcpPrecheck(
+            listOf(tcpCandidate("a"), tcpCandidate("b")), emptyMap(),
+            EndpointRankingPolicy.NetworkKind.WIFI, 0L, { 0 },
+            canReach = { candidate ->
+                checked += candidate.code
+                DeviceLatency.preflightResult { null }
+            },
+        )
+        assertEquals(null, result.selected)
+        assertEquals(listOf("a", "b"), checked)
+        assertEquals(checked, result.failedTcpCodes)
+        assertFalse(result.shouldPenalizeFailedTcp)
+    }
+
+    @Test
     fun nativeSecurityPolicyRejectsPacketUpgradeAndUnspecifiedXhttpMode() {
         val stream = tcpCandidate("stream").copy(transport = "xhttp", transportMode = "stream-up", flow = null)
         assertTrue(EndpointSecurityPolicy.isAllowedCandidate(stream))

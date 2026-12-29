@@ -65,6 +65,10 @@ internal class VpnNetworkMonitor private constructor(
             advanceEpoch()
         }
         registerCallback(epoch, attempt = 0)
+        // A successful registration may have no matching networks and therefore no initial callbacks.
+        if (lifecycleLock.withLock { isCurrent(epoch) && registration != null }) {
+            scheduleSnapshot(epoch, NetworkEvent.Changed, onNetworkLost)
+        }
     }
 
     private fun advanceEpoch(): Long {
@@ -305,11 +309,48 @@ internal class VpnNetworkMonitor private constructor(
                 scheduler = scheduler,
                 debounceMillis = debounceMillis,
                 trackedNetworks = source,
-                register = { onChanged -> manager?.registerChangeCallback(onChanged) },
+                register = { onChanged -> manager?.registerChangeCallback(scheduler, onChanged) },
             )
         }
 
-        private fun ConnectivityManager.registerChangeCallback(onChanged: (NetworkEvent) -> Unit): AutoCloseable? {
+        internal class DefaultNetworkCallback(private val onChange: () -> Unit) : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = onChange()
+            override fun onLost(network: Network) = onChange()
+        }
+
+        // A failed default subscription must not tear down the physical callback or
+        // forget UID blocks. Retry only the missing subscription, then poll sparingly.
+        internal fun registerDefaultWithRetry(
+            scheduler: DelayedTaskScheduler, refresh: () -> Unit, register: () -> AutoCloseable?,
+        ): AutoCloseable {
+            val owner = Any()
+            var stopped = false
+            var subscription: AutoCloseable? = null
+            fun attempt(index: Int) {
+                synchronized(owner) {
+                    if (stopped || subscription != null) return
+                    subscription = register()
+                    if (subscription == null) {
+                        val delay = if (index < 5) validationRecheckDelayMillis(index) else 60_000L
+                        scheduler.schedule(owner, delay) { attempt((index + 1).coerceAtMost(5)) }
+                    }
+                }
+                if (index > 0) refresh()
+            }
+            attempt(0)
+            return AutoCloseable {
+                val old = synchronized(owner) {
+                    stopped = true
+                    scheduler.cancel(owner)
+                    subscription.also { subscription = null }
+                }
+                old?.close()
+            }
+        }
+
+        private fun ConnectivityManager.registerChangeCallback(
+            scheduler: DelayedTaskScheduler, onChanged: (NetworkEvent) -> Unit,
+        ): AutoCloseable? {
             val callback = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) = onChanged(NetworkEvent.Available(network))
 
@@ -332,7 +373,18 @@ internal class VpnNetworkMonitor private constructor(
                 .build()
             return runCatching {
                 registerNetworkCallback(request, callback)
+                // The physical callback reports membership and properties, not all changes of the OS default.
+                // The default callback is a refresh trigger only; its VPN/default loss is not a physical loss.
+                val defaultCallback = DefaultNetworkCallback { onChanged(NetworkEvent.Changed) }
+                val defaults = registerDefaultWithRetry(scheduler, { onChanged(NetworkEvent.Changed) }) {
+                    runCatching {
+                        registerDefaultNetworkCallback(defaultCallback)
+                        AutoCloseable { runCatching { unregisterNetworkCallback(defaultCallback) } }
+                    }.onFailure { SafeLog.w("NokiVpnNetworkMonitor", "Failed to register default network callback", it) }
+                        .getOrNull()
+                }
                 AutoCloseable {
+                    defaults.close()
                     runCatching { unregisterNetworkCallback(callback) }
                 }
             }.onFailure { error ->

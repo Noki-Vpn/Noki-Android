@@ -339,8 +339,7 @@ internal class SupportChatWorkflow(
             429 -> tr(language, "Слишком много запросов. Подождите немного и повторите.", "Too many requests. Wait a moment and try again.")
             400, 422 -> tr(language, "Сообщение не принято. Проверьте текст и повторите.", "Your message was not accepted. Check the text and try again.")
             502, 503, 504 -> tr(language, "Чат временно недоступен. Повторите через несколько секунд.", "Chat is temporarily unavailable. Try again in a few seconds.")
-            else -> if (status != null) tr(language, "Не удалось связаться с поддержкой. Попробуйте ещё раз.", "Could not reach support. Please try again.")
-                else AppErrorMapper.readableNetworkError(language, error)
+            else -> AppErrorMapper.readableNetworkError(language, error)
         }
     }
 

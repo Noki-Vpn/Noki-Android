@@ -96,9 +96,9 @@ fun NokiTheme(
     ).coerceIn(0.84f, 1f)
     val typography = NokiTypography.scaled(typographyScale)
     CompositionLocalProvider(
-        LocalDensity provides Density(
+        LocalDensity provides if (configuration.tvLayoutScale == 1f) currentDensity else Density(
             density = currentDensity.density * configuration.tvLayoutScale,
-            fontScale = 1f,
+            fontScale = currentDensity.fontScale,
         ),
     ) {
         MaterialTheme(

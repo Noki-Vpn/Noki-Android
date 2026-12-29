@@ -37,7 +37,7 @@ private fun AppUiRuntime.isCurrentAndroidUpdateOperation(
 )
 
 internal fun AppUiRuntime.setPendingVpnStartMode(mode: VpnRuntimeMode) {
-    pendingVpnStartModeState.mode = mode
+    pendingVpnStartModeState.begin(mode)
 }
 
 internal fun requireStartupFlow(state: AppUiState, previous: AppUiState = state): AppUiState {
@@ -264,8 +264,17 @@ internal fun AppUiRuntime.markAndroidUpdateAvailable() {
     refreshAndroidUpdateStatus()
 }
 
-internal fun AppUiRuntime.refreshAndroidUpdateStatus(installWhenAvailable: Boolean = false) {
-    if (androidUpdateJob != null) return
+internal fun AppUiRuntime.refreshAndroidUpdateStatus(
+    installWhenAvailable: Boolean = false,
+    afterRejection: Boolean = false,
+) {
+    if (androidUpdateJob != null) {
+        if (!afterRejection) return
+        // A 426 invalidates a check started before the connection was rejected.
+        val stale = androidUpdateJob
+        androidUpdateJob = null
+        stale?.cancel()
+    }
     val attempt = authSessionCoordinator.attempt()
     if (attempt == null) {
         val updateState = androidUpdateCoordinator.unauthenticatedState().retainRequirement(uiState.androidUpdate)
@@ -276,7 +285,7 @@ internal fun AppUiRuntime.refreshAndroidUpdateStatus(installWhenAvailable: Boole
         return
     }
     val language = uiState.personalizationSettings.language
-    val operationRevision = advanceAndroidUpdateRevision()
+    advanceAndroidUpdateRevision()
     val checkingState = uiState.androidUpdate.copy(
         isChecking = true,
         currentVersionName = repository.currentAppVersionName(),
@@ -299,7 +308,9 @@ internal fun AppUiRuntime.refreshAndroidUpdateStatus(installWhenAvailable: Boole
             if (isCurrentAndroidUpdateOperation(owner, attempt)) {
                 uiState = uiState.copy(
                     isAndroidUpdateAvailable = updateState.update != null,
-                    androidUpdate = updateState.retainRequirement(uiState.androidUpdate),
+                    androidUpdate = if (uiState.androidUpdate.requiresUpdate && !checkingState.requiresUpdate) {
+                        updateState.retainRequirement(uiState.androidUpdate)
+                    } else updateState,
                 )
                 availableUpdate = updateState.update
             }
@@ -317,9 +328,7 @@ internal fun AppUiRuntime.refreshAndroidUpdateStatus(installWhenAvailable: Boole
         } finally {
             if (androidUpdateJob === owner) {
                 androidUpdateJob = null
-                if (androidUpdateRevision == operationRevision) {
-                    advanceAndroidUpdateRevision()
-                }
+                advanceAndroidUpdateRevision()
                 uiState = uiState.copy(
                     androidUpdate = uiState.androidUpdate.copy(isChecking = false),
                 )
@@ -337,7 +346,7 @@ internal fun AppUiRuntime.refreshAndroidUpdateStatus(installWhenAvailable: Boole
 }
 
 internal fun AppUiRuntime.installAndroidUpdate() {
-    if (androidUpdateJob != null || uiState.androidUpdate.isDownloading) return
+    if (androidUpdateJob != null) return
     val update = uiState.androidUpdate.update ?: run {
         refreshAndroidUpdateStatus(installWhenAvailable = true)
         return
@@ -363,15 +372,26 @@ internal fun AppUiRuntime.installAndroidUpdate() {
     }
     fun isCurrent() = authSessionCoordinator.isCurrent(attempt) && uiState.androidUpdate.update == update
     scope.launch {
-        val work = androidUpdateCoordinator.observeDownloads().first()
+        val work = androidUpdateCoordinator.matchingDownload(androidUpdateCoordinator.observeDownloads().first(), update)
         if (!isCurrent() || (work != null && !work.state.isFinished)) return@launch
         when (androidUpdateCoordinator.launchReadyUpdate(work, update, explicit = true, isCurrent = ::isCurrent)) {
             AndroidUpdateCoordinator.LaunchResult.Unavailable -> {
                 if (!isCurrent()) return@launch
-                AndroidUpdateWorker.enqueue(application, update, repository.load().backendDeviceId)
                 uiState = uiState.copy(androidUpdate = uiState.androidUpdate.copy(
-                    isDownloading = true, isReadyToInstall = false, error = null,
+                    isReadyToInstall = false, error = null,
                 ))
+                try {
+                    AndroidUpdateWorker.enqueue(application, update, repository.load().backendDeviceId, ::isCurrent)
+                    // The matching work observer owns download state, including rapid completion.
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: com.noki.vpn.data.SettingsUnavailableException) {
+                    if (isCurrent()) showSettingsUnavailable()
+                } catch (error: Exception) {
+                    if (isCurrent()) uiState = uiState.copy(androidUpdate = uiState.androidUpdate.copy(
+                        error = androidUpdateCoordinator.readableInstallError(language, error),
+                    ))
+                }
             }
             AndroidUpdateCoordinator.LaunchResult.Failed -> {
                 if (isCurrent()) uiState = uiState.copy(androidUpdate = uiState.androidUpdate.copy(
@@ -399,7 +419,8 @@ internal suspend fun loadInstalledAppsOrEmpty(
 }
 
 internal fun AppUiRuntime.ensureInstalledAppsLoaded() {
-    if (uiState.installedApps.isNotEmpty() || uiState.isLoadingInstalledApps) return
+    // Package inventory can change while the activity is backgrounded.
+    if (uiState.isLoadingInstalledApps) return
     uiState = uiState.copy(isLoadingInstalledApps = true)
     scope.launch {
         val apps = loadInstalledAppsOrEmpty {

@@ -202,6 +202,22 @@ class SettingsPersistenceCodecsTest {
     }
 
     @Test
+    fun legacyManualCodeKeepsTheOriginalTransportWhenCatalogReusesTheCode() {
+        val saved = defaults.copy(
+            profile = defaults.profile.copy(endpointCode = "port-a", security = "reality",
+                transport = "xhttp", transportMode = "stream-up"),
+            endpointOptions = emptyList(),
+            advancedSettings = defaults.advancedSettings.copy(ruRelayEnabled = false,
+                protocol = VpnProtocol.REALITY, endpointSelectionMode = EndpointSelectionMode.MANUAL,
+                manualEndpointCode = "port-a", manualEndpointGroupKey = ""),
+        )
+        val restored = settingsCodec.decode(settingsCodec.encode(saved))
+        assertEquals("reality|xhttp|stream-up", restored.advancedSettings.manualEndpointGroupKey)
+        val unrelated = saved.copy(profile = saved.profile.copy(endpointCode = "different"))
+        assertEquals("", settingsCodec.decode(settingsCodec.encode(unrelated)).advancedSettings.manualEndpointGroupKey)
+    }
+
+    @Test
     fun manualTransportCannotFallBackThroughALegacySessionWithoutOptions() {
         val settings = defaults.copy(
             profile = defaults.profile.copy(security = "reality", transport = "tcp"),
@@ -513,8 +529,16 @@ class SettingsPersistenceCodecsTest {
     }
 
     @Test
-    fun `stored settings corrupt payload falls back to supplied defaults`() {
-        assertEquals(defaults, settingsCodec.decode("{not-json"))
+    fun `only missing settings can use defaults and corrupt stored payload is never migrated`() {
+        assertEquals(defaults, settingsCodec.decode(null))
+        var migrations = 0
+        for (raw in listOf("{not-json", "", "  ", "null", "[]")) {
+            val rejected = assertThrows(SettingsUnavailableException::class.java) {
+                settingsCodec.decode(raw) { migrations++ }
+            }
+            assertEquals(SettingsUnavailableException.Reason.CORRUPT, rejected.reason)
+        }
+        assertEquals(0, migrations)
     }
 
     @Test

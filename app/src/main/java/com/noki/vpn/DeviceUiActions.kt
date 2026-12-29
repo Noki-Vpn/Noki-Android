@@ -791,10 +791,6 @@ internal fun AppUiRuntime.isDeviceLimitError(error: Throwable): Boolean {
     return AppErrorMapper.isDeviceLimitError(error)
 }
 
-internal fun AppUiRuntime.deviceLimitMessage(language: AppLanguage): String {
-    return AppErrorMapper.deviceLimitMessage(language)
-}
-
 internal suspend fun AppUiRuntime.ensureCurrentDeviceRegistered(
     token: String,
     persistState: Boolean = true,

@@ -33,14 +33,19 @@ class AppLogUploadCoordinator(
 
     fun captureLogs(): String = exportLogs()
 
-    suspend fun uploadManual(context: DeviceContext, logsText: String = captureLogs()) {
+    suspend fun uploadManual(context: DeviceContext, logsText: String? = null) {
         uploadCurrentLogs(context, logsText = logsText, manual = true)
-        markAutomaticallyUploaded()
+        markUploadedFor(context.token)
     }
 
-    suspend fun uploadAutomatic(context: DeviceContext, logsText: String = captureLogs()) {
+    suspend fun uploadAutomatic(context: DeviceContext, logsText: String? = null) {
         uploadCurrentLogs(context, logsText = logsText)
-        markAutomaticallyUploaded()
+        markUploadedFor(context.token)
+    }
+
+    private suspend fun markUploadedFor(token: String) = withContext(Dispatchers.IO) {
+        if (repository != null) repository.markAppLogsAutomaticallyUploadedIfCurrent(token)
+        else markAutomaticallyUploaded()
     }
 
     suspend fun uploadIncident(context: DeviceContext, incident: VpnIncidentReport) {
@@ -56,24 +61,35 @@ class AppLogUploadCoordinator(
     private suspend fun uploadCurrentLogs(
         context: DeviceContext,
         incident: VpnIncidentReport? = null,
-        logsText: String = captureLogs(),
+        logsText: String? = null,
         manual: Boolean = false,
     ) {
+        val currentRepository = repository
+        val generation = currentRepository?.appLogGeneration()
+        val ownedLogs = withContext(Dispatchers.IO) {
+            if (currentRepository != null) currentRepository.exportAppLogsFor(context.token, manual)
+                ?: error("Diagnostic upload no longer permitted")
+            else logsText ?: captureLogs()
+        }
         val request = UploadRequest(
             token = context.token,
             deviceId = context.deviceId,
             deviceKey = context.deviceKey,
             deviceName = context.deviceName,
-            logsText = logsText,
+            logsText = ownedLogs,
             incident = incident,
         )
-        val currentRepository = repository ?: return upload(request)
+        if (currentRepository == null) return upload(request)
         val coreLogs = currentRepository.coreLogs
         coreLogs.uploadLock.withLock {
             val batch = withContext(Dispatchers.IO) {
+                if (!currentRepository.mayUploadAppLogsFor(context.token, manual)) {
+                    error("Diagnostic upload no longer permitted")
+                }
                 currentRepository.snapshotCoreLogs(context.token, context.deviceId, manual)
             }
             val attachments = batch?.takeIf { coreLogs.isCurrentConsent(it.generation) }?.attachments.orEmpty()
+            check(currentRepository.appLogGeneration() == generation) { "Diagnostic upload owner changed" }
             upload(request.copy(attachments = attachments))
             if (attachments.isNotEmpty() && batch != null) coreLogs.markUploaded(batch)
         }

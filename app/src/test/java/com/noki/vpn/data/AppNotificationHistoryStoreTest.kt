@@ -7,6 +7,22 @@ import org.junit.Test
 
 class AppNotificationHistoryStoreTest {
     @Test
+    fun deletedBroadcastCannotReturnAsUnreadButNewCampaignClaimsStillWork() {
+        val item = BackendAppNotification("global-id", "News", "Old", "2026-09-05T00:00:00Z")
+        val deleted = AppNotificationHistoryStore.remove(StoredAppNotificationHistory(listOf(item)), item.id)
+        val decoded = AppNotificationHistoryStore.decodeState(AppNotificationHistoryStore.encodeState(deleted))
+        val duplicate = AppNotificationHistoryStore.mergeState(decoded, item.copy(message = "Edited"))
+        assertTrue(duplicate.notifications.isEmpty())
+        assertTrue(!duplicate.hasUnread)
+        val campaign = item.copy(id = "campaign:12345678-0000-4000-8000-123456789012", action = "claim-1")
+        val first = AppNotificationHistoryStore.mergeState(duplicate, campaign)
+        val removed = AppNotificationHistoryStore.remove(first, campaign.id)
+        val next = AppNotificationHistoryStore.mergeState(removed, campaign.copy(action = "claim-2"))
+        assertEquals("claim-2", next.notifications.single().action)
+        assertEquals(listOf(item.id), next.deletedIds)
+    }
+
+    @Test
     fun `accept read and delete keep notification attention state consistent`() {
         val first = BackendAppNotification("first", "First", "one", "2026-08-28T10:00:00Z")
         val second = BackendAppNotification("second", "Second", "two", "2026-08-29T10:00:00Z")

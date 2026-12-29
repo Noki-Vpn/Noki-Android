@@ -166,6 +166,7 @@ internal fun AppUiRuntime.applyBackendSyncResult(
     )
     val disableYoutube = merged.userProfile.isFreePlan && merged.advancedSettings.youtubeNoAdsEnabled
     val accessChanged = uiState.currentDeviceAccessRole != merged.currentDeviceAccessRole ||
+        uiState.userProfile.freeTrafficLimitReached != merged.userProfile.freeTrafficLimitReached ||
         uiState.userProfile.selectedPlanCode != merged.userProfile.selectedPlanCode ||
         uiState.userProfile.selectedPlanCodeRaw != merged.userProfile.selectedPlanCodeRaw ||
         uiState.userProfile.selectedPlanTier != merged.userProfile.selectedPlanTier

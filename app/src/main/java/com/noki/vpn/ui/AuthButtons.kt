@@ -224,5 +224,5 @@ internal fun authButtonSurfaceColor(color: Color): Color {
 @Composable
 internal fun authSp(value: Float): TextUnit {
     val metrics = nokiAdaptiveMetrics(LocalConfiguration.current.screenWidthDp.dp)
-    return with(LocalDensity.current) { metrics.dp(value).toSp() }
+    return metrics.sp(value)
 }

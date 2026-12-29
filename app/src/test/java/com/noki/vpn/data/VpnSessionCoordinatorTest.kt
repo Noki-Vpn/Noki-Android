@@ -19,6 +19,67 @@ import org.robolectric.shadows.ShadowSystemClock
 @Config(sdk = [28])
 class VpnSessionCoordinatorTest {
     @Test
+    fun realStartDoesNotWaitForStuckPrefetchAfterNetworkSwitch() = runBlocking {
+        val settings = DefaultStoredSettingsFactory.create().copy(advancedSettings = AdvancedSettings(ruRelayEnabled = false))
+        var network = "wifi"
+        val calls = mutableListOf<String>()
+        val pending = CompletableDeferred<Unit>()
+        val start = VpnStartCoordinator(VpnStartCoordinator.VpnSessionPreparer { _, _, _, _ ->
+            calls += network
+            if (calls.size == 1) pending.await()
+            error("simulated network failure")
+        }, networkSignature = { network })
+        val prefetch = async(start = CoroutineStart.UNDISPATCHED) {
+            runCatching { start.prepareInAdvance("pending-handover", settings, emptyList()) }
+        }
+        try {
+            val real = async(start = CoroutineStart.UNDISPATCHED) {
+                start.resolveStart("pending-handover", settings, emptyList(), allowCachedFallback = false)
+            }
+            network = "cellular"
+            val outcome = kotlinx.coroutines.withTimeout(2_000L) { real.await() }
+            assertTrue(outcome is VpnStartCoordinator.StartDecision.Failure)
+            assertEquals(listOf("wifi", "cellular"), calls)
+            assertTrue(prefetch.isActive)
+        } finally {
+            pending.complete(Unit)
+            prefetch.await()
+        }
+    }
+
+    @Test
+    fun staleWifiPrefetchDoesNotFailARealCellularStart() = runBlocking {
+        val coordinator = VpnSessionCoordinator(
+            context = RuntimeEnvironment.getApplication(), repository = FakeVpnSessionStore(),
+            backendApi = FakeVpnSessionApi(), challengeSigner = { "signature" }, startupTcpPrecheck = { true },
+        )
+        val settings = DefaultStoredSettingsFactory.create().copy(
+            backendDeviceId = "device-id", backendDeviceKey = "device-key",
+            advancedSettings = AdvancedSettings(ruRelayEnabled = false),
+            userProfile = UserProfile(serverSelectionMode = ServerSelectionMode.SERVER, selectedNodeId = "node-de-2"),
+        )
+        var network = "wifi"
+        var requests = 0
+        val release = CompletableDeferred<Unit>()
+        val start = VpnStartCoordinator(VpnStartCoordinator.VpnSessionPreparer { token, input, devices, selection ->
+            requests++
+            if (requests == 1) release.await()
+            coordinator.prepare(token, input, devices, selection)
+        }, networkSignature = { network })
+        val prefetch = async(start = CoroutineStart.UNDISPATCHED) {
+            runCatching { start.prepareInAdvance("handover-prefetch-test", settings, emptyList()) }
+        }
+        val real = async(start = CoroutineStart.UNDISPATCHED) {
+            start.resolveStart("handover-prefetch-test", settings, emptyList(), allowCachedFallback = false)
+        }
+        network = "cellular"
+        release.complete(Unit)
+        assertTrue(prefetch.await().isFailure)
+        assertTrue(real.await() is VpnStartCoordinator.StartDecision.FreshSession)
+        assertEquals(2, requests)
+    }
+
+    @Test
     fun `deep sleep expires both cached and in flight direct sessions on the same network`() = runBlocking {
         val coordinator = VpnSessionCoordinator(
             context = RuntimeEnvironment.getApplication(), repository = FakeVpnSessionStore(),
@@ -233,11 +294,30 @@ class VpnSessionCoordinatorTest {
             userProfile = UserProfile(serverSelectionMode = ServerSelectionMode.SERVER, selectedNodeId = "hidden-node"),
         )
         val error = runCatching { coordinator.prepare("token", settings) }.exceptionOrNull()
-        assertTrue(error is BackendException && error.statusCode == 503)
+        assertTrue(error is PinnedServerUnavailableException)
+        assertTrue(!BackendRetryPolicy.isTransient(checkNotNull(error)))
         assertTrue(measured.isEmpty())
         assertEquals(listOf("hidden-node"), api.requestedNodeIds)
         assertEquals(ServerSelectionMode.SERVER, settings.userProfile.serverSelectionMode)
         assertEquals("hidden-node", settings.userProfile.selectedNodeId)
+    }
+
+    @Test
+    fun `a transient API failure on an eligible pinned server stays retryable`() = runBlocking {
+        val api = FakeVpnSessionApi(sessionError = BackendException("pending", 503))
+        val coordinator = VpnSessionCoordinator(
+            context = RuntimeEnvironment.getApplication(), repository = FakeVpnSessionStore(), backendApi = api,
+            deviceNameProvider = { "Phone" }, challengeSigner = { "signature" }, startupTcpPrecheck = { true },
+        )
+        val settings = DefaultStoredSettingsFactory.create().copy(
+            backendDeviceId = "device-id", backendDeviceKey = "device-key",
+            advancedSettings = AdvancedSettings(ruRelayEnabled = false),
+            userProfile = UserProfile(serverSelectionMode = ServerSelectionMode.SERVER, selectedNodeId = "node-de-2"),
+        )
+        val error = runCatching { coordinator.prepare("token", settings) }.exceptionOrNull()
+        assertTrue(error is BackendException && error.statusCode == 503)
+        assertTrue(BackendRetryPolicy.isTransient(checkNotNull(error)))
+        assertEquals(setOf("node-de-2"), api.requestedNodeIds.toSet())
     }
 
     @Test
@@ -629,6 +709,40 @@ class VpnSessionCoordinatorTest {
         coordinator.prepare("token", settings, knownDevices = listOf(device))
 
         assertEquals(listOf("LV" to "lv2"), api.requests)
+    }
+
+    @Test
+    fun recoveryPrecheckRevalidatesTheExactNetworkWithoutDefaultSocketFallback() = runBlocking {
+        val device = BackendDevice(
+            id = "device-id", deviceKey = "device-key", deviceName = "Phone", platform = "android",
+            accessRole = "owner", isActive = true, lastSeenAt = null,
+        )
+        val settings = DefaultStoredSettingsFactory.create().copy(
+            advancedSettings = AdvancedSettings(ruRelayEnabled = false),
+            userProfile = UserProfile(selectedCountryCode = "LV", selectedServerCode = "lv2"),
+            backendDeviceId = device.id, backendDeviceKey = device.deviceKey,
+        )
+        val network = org.robolectric.shadows.ShadowNetwork.newInstance(102)
+        var admissions = 0
+        var sawPrecheck = false
+        val coordinator = VpnSessionCoordinator(
+            context = null, repository = FakeVpnSessionStore(), backendApi = FakeVpnSessionApi(),
+            challengeSigner = { "signature" },
+            recoveryNetwork = {
+                if (++admissions > 1) error("underlay_interface_changed")
+                network
+            },
+            recoveryNetworkKind = EndpointRankingPolicy.NetworkKind.CELLULAR,
+            endpointSelectionProvider = { _, _, _, _, precheck ->
+                sawPrecheck = true
+                val error = runCatching { checkNotNull(precheck)(tcpCandidate("test")) }.exceptionOrNull()
+                assertEquals("underlay_interface_changed", error?.message)
+                EndpointSelector.EndpointSelectionResult(VlessProfile(endpointCode = "de-endpoint"), "de-endpoint", "")
+            },
+        )
+        coordinator.prepare("token", settings, knownDevices = listOf(device))
+        assertTrue(sawPrecheck)
+        assertEquals(2, admissions)
     }
 
     private class FakeVpnSessionStore : VpnSessionStore {

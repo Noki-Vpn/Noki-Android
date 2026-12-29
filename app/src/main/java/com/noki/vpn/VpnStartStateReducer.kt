@@ -1,18 +1,11 @@
 package com.noki.vpn
 
 import com.noki.vpn.data.AppLanguage
-import com.noki.vpn.data.PlanCode
 import com.noki.vpn.data.VpnConnectionState
 
 object VpnStartStateReducer {
-    fun freeTrafficLimitReached(state: AppUiState): Boolean {
-        val profile = state.userProfile
-        if (!state.isAuthenticated || profile.freeLocationsOnly) return false
-        val free = profile.selectedPlanCode == PlanCode.FREE ||
-            profile.selectedPlanCodeRaw.equals("free", ignoreCase = true) ||
-            profile.selectedPlanCodeRaw.startsWith("free-", ignoreCase = true)
-        return free && profile.subscriptionStatus.equals("limited", ignoreCase = true)
-    }
+    fun freeTrafficLimitReached(state: AppUiState): Boolean =
+        state.isAuthenticated && state.userProfile.freeTrafficLimitReached
 
     fun notAuthenticatedState(current: AppUiState): AppUiState {
         val language = current.personalizationSettings.language
@@ -28,6 +21,7 @@ object VpnStartStateReducer {
         return current.copy(
             connectionState = VpnConnectionState.FAILED,
             connectedAtMillis = null,
+            connectionLatencyMs = null,
             connectionReason = tr(language, "Бесплатный трафик закончился", "Free traffic limit reached"),
             inlineMessage = null,
         )

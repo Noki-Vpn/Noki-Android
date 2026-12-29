@@ -48,6 +48,7 @@ import com.noki.vpn.data.VpnConnectionState
 import com.noki.vpn.data.ruCountryDisplayName
 import com.noki.vpn.data.usesRuForeignNodeCatalog
 import com.noki.vpn.isCurrentServerSelection
+import com.noki.vpn.observedVpnState
 import com.styropyr0.prismal.sources.PrismalGlassLayer
 import java.util.Locale
 
@@ -93,15 +94,15 @@ fun HomeScreen(
             val ruCountry = exitCountry
                 ?.let { state.ruForeignNodes.ruCountryDisplayName(it, language, state.locations) }
             val multiHop = state.advancedSettings.multiHop
-            val isConnected = state.connectionState == VpnConnectionState.CONNECTED ||
-                state.connectionState == VpnConnectionState.CONNECTING
+            val canStop = state.hasOwnedVpnSession
+            val observedState = observedVpnState(state.connectionState, state.tunPresent)
             val deviceTraffic = rememberDeviceTrafficSnapshot(
                 connectionState = state.connectionState,
                 enabled = liveWorkEnabled,
             )
             val metrics = currentMetrics(state, deviceTraffic)
             val connectionTimeLabel = rememberConnectionTimeLabel(
-                connectionState = state.connectionState,
+                connectionState = observedState,
                 connectedAtMillis = state.connectedAtMillis,
                 enabled = liveWorkEnabled,
             )
@@ -127,15 +128,18 @@ fun HomeScreen(
             val contentWidth = adaptiveMetrics.contentWidth
             val topGap = designDp(if (wide) 12f else 16f, scale) + 8.dp
             val locationHeight = if (tv) 72.dp else designDp(NokiUiKitPolicy.homeLocationHeightDp, scale)
-            val metricsHeight = if (tv) 52.dp else designDp(NokiUiKitPolicy.homeMetricsHeightDp, scale)
+            val metricsHeight = (if (tv) 52.dp else designDp(NokiUiKitPolicy.homeMetricsHeightDp, scale)) * density.fontScale.coerceAtLeast(1f)
             val navigationHeight = adaptiveMetrics.navigationHeight
             val navigationBottomGap = adaptiveMetrics.navigationGap
             val alignment = if (wide) Alignment.TopStart else Alignment.TopCenter
             val sideInset = if (tv) 12.dp else if (wide && rail == null) maxWidth * .05f else 0.dp
-            val statusLabel = homeConnectionStatusLabel(language, state.connectionState, state.connectionReason)
-            val statusColor = when (state.connectionState) {
-                VpnConnectionState.CONNECTED -> HomeConnected
-                VpnConnectionState.CONNECTING -> HomeAccentPrimary
+            val statusLabel = homeConnectionStatusLabel(
+                language, state.connectionState, state.connectionReason, state.tunPresent, state.blockingTunnel,
+            )
+            val connecting = observedState == VpnConnectionState.CONNECTING && !(state.tunPresent && state.blockingTunnel)
+            val statusColor = when (observedState) {
+                VpnConnectionState.CONNECTED -> if (state.isVpnConnected) HomeConnected else HomeWarning
+                VpnConnectionState.CONNECTING -> if (connecting) HomeAccentPrimary else HomeWarning
                 VpnConnectionState.DISCONNECTED, VpnConnectionState.FAILED -> HomeWarning
             }
             val powerFocus = remember { FocusRequester() }
@@ -168,7 +172,7 @@ fun HomeScreen(
             ) {
                 if (tv) {
                     TvConnectionStatus(statusLabel, statusColor, connectionTimeLabel.takeIf {
-                        state.connectionState == VpnConnectionState.CONNECTED
+                        state.isVpnConnected
                     })
                     Spacer(Modifier.height(26.dp))
                 }
@@ -208,20 +212,21 @@ fun HomeScreen(
                     HomePowerButton(
                         modifier = modifier.focusRequester(powerFocus),
                         scale = scale, language = language, connectionState = state.connectionState,
-                        onClick = if (isConnected) onDisconnectClicked else onConnectClicked,
+                        tunPresent = state.tunPresent,
+                        onClick = if (canStop) onDisconnectClicked else onConnectClicked,
                     )
                 }
                 @Composable fun Readings() {
                     HomeMetricsPanel(Modifier.fillMaxWidth().height(metricsHeight), scale, language, metrics)
                 }
                 @Composable fun PowerAndTime() {
-                    Row(Modifier.fillMaxWidth().height(designDp(NokiUiKitPolicy.homePowerHeightDp, scale)),
+                    Row(Modifier.fillMaxWidth().height(designDp(NokiUiKitPolicy.homePowerHeightDp, scale) * density.fontScale.coerceAtLeast(1f)),
                         horizontalArrangement = Arrangement.spacedBy(designDp(8f, scale))) {
                         Power(Modifier.weight(1f).fillMaxHeight())
                         HomeStatusCard(
                             modifier = Modifier.weight(1f).fillMaxHeight(),
                             scale = scale, backdrop = backdrop, liveGlassEnabled = effectiveLiveGlassEnabled,
-                            timeLabel = connectionTimeLabel,
+                            timeLabel = connectionTimeLabel.takeUnless { connecting },
                             statusLabel = statusLabel,
                             statusColor = statusColor,
                         )

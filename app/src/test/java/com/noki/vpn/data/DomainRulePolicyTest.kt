@@ -33,6 +33,16 @@ class DomainRulePolicyTest {
     }
 
     @Test
+    fun rawUnicodeDomainsAndUrlsMatchTheirExplicitAsciiRules() {
+        val expected = "domain:xn--e1afmkfd.xn--p1ai"
+        assertEquals(expected, DomainRulePolicy.normalize("пример.рф"))
+        assertEquals(expected, DomainRulePolicy.normalize("https://пример.рф:443/путь"))
+        assertEquals(expected, DomainRulePolicy.normalize("domain:пример.рф"))
+        assertNull(DomainRulePolicy.normalize("https://пример.рф:wrong/path"))
+        assertNull(DomainRulePolicy.normalize("https://пример.рф@wrong@other.рф"))
+    }
+
+    @Test
     fun ipAndInvalidHostAreRejected() {
         assertNull(DomainRulePolicy.normalize("192.168.1.1"))
         assertNull(DomainRulePolicy.normalize("bad host"))

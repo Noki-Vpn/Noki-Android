@@ -43,6 +43,7 @@ internal class VpnCoreController(
     @Volatile private var allowedUids: Set<Int>? = null
     @Volatile private var disallowedUids: Set<Int> = emptySet()
     @Volatile private var networkBinding: NetworkBinding? = null
+    @Volatile private var startupUnderlay: UnderlyingNetworkSnapshot? = null
 
     private data class NetworkBinding(
         val snapshot: UnderlyingNetworkSnapshot,
@@ -53,10 +54,24 @@ internal class VpnCoreController(
     )
 
     @Synchronized
-    override fun start(config: String, tunFd: Int, routingRules: AppVpnRoutingRules.Ready?): Boolean = try {
+    override fun start(config: String, tunFd: Int, routingRules: AppVpnRoutingRules.Ready?): Boolean =
+        startOnUnderlay(config, tunFd, routingRules, null)
+
+    @Synchronized
+    override fun startForUnderlay(config: String, tunFd: Int, routingRules: AppVpnRoutingRules.Ready?,
+                                 underlay: UnderlyingNetworkSnapshot): Boolean =
+        startOnUnderlay(config, tunFd, routingRules, underlay)
+
+    private fun startOnUnderlay(config: String, tunFd: Int, routingRules: AppVpnRoutingRules.Ready?,
+                                requestedUnderlay: UnderlyingNetworkSnapshot?): Boolean = try {
         setup(context)
         // startOrReloadService validates and constructs the same core once.
         stop()
+        startupUnderlay = requestedUnderlay
+        if (requestedUnderlay != null) {
+            check(tunFd >= 0) { "underlay_recovery_requires_tun" }
+            networkBinding = readNetworkBinding(requestedUnderlay, allowUnvalidated = true)
+        }
         this.tunFd = tunFd
         val guardedRules = routingRules?.takeIf { it.requiresOwnerCheck }
         val options = OverrideOptions()
@@ -91,6 +106,7 @@ internal class VpnCoreController(
         captureRef.set(capture)
         coreLogCapture = capture
         core.startOrReloadService(config, options)
+        startupUnderlay = null
         // The first health probe must not replace a peer already started with the main config.
         youtubeEndpointDigest = VpnConfigFactory.embeddedYoutubeEndpoint(config)?.let(::endpointDigest)
         true
@@ -126,6 +142,7 @@ internal class VpnCoreController(
         allowedUids = null
         disallowedUids = emptySet()
         networkBinding = null
+        startupUnderlay = null
     }
 
     override fun cancelMeasureDelay() {
@@ -148,6 +165,7 @@ internal class VpnCoreController(
 
     @Synchronized
     override fun youtubeStalledTransports(): Int = server?.youtubeStalledTransports() ?: 0
+    override fun tunResponseState(windowMillis: Long): Int = server?.tunResponseState(windowMillis) ?: 0
 
     @Synchronized
     override fun prepareYoutubeProbe(quic: Boolean): VpnReadinessProbe = prepareProbe { core ->
@@ -213,6 +231,19 @@ internal class VpnCoreController(
     }
 
     @Synchronized
+    override fun refreshNetworkMetadata(underlay: UnderlyingNetworkSnapshot): Boolean = try {
+        val core = checkNotNull(server)
+        check(networkBinding?.snapshot?.signature == underlay.signature)
+        val binding = readNetworkBinding(underlay, allowUnvalidated = true)
+        networkBinding = binding
+        core.refreshNetworkMetadata(binding.systemInterface.name, binding.systemInterface.index, binding.snapshot.vpnShouldBeMetered)
+        true
+    } catch (error: Throwable) {
+        SafeLog.w(TAG, "Failed to refresh VPN network metadata", error)
+        false
+    }
+
+    @Synchronized
     override fun invalidateDns(): Boolean = try {
         val core = checkNotNull(server)
         val binding = readNetworkBinding(checkNotNull(networkBinding).snapshot, allowUnvalidated = true)
@@ -246,7 +277,8 @@ internal class VpnCoreController(
     }
 
     private fun physicalNetwork(): Network =
-        networkBinding?.network ?: checkNotNull(underlay.currentSnapshot()?.network) { "underlay_unavailable" }
+        networkBinding?.network ?: startupUnderlay?.let { readNetworkBinding(it, allowUnvalidated = true).network }
+            ?: checkNotNull(underlay.currentSnapshot()?.network) { "underlay_unavailable" }
 
     private fun currentNetworkSnapshot(allowUnvalidated: Boolean): UnderlyingNetworkSnapshot? =
         if (allowUnvalidated) underlay.currentObservation().candidate else underlay.currentSnapshot()
@@ -300,7 +332,9 @@ internal class VpnCoreController(
             return ConnectionOwner().apply { userId = uid }
         }
         override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
-            val binding = runCatching { readNetworkBinding(expected = null) }.getOrNull()
+            val requested = startupUnderlay
+            val binding = if (requested != null) readNetworkBinding(requested, allowUnvalidated = true)
+                else runCatching { readNetworkBinding(expected = null) }.getOrNull()
             networkBinding = binding
             listener.updateDefaultInterface(binding?.systemInterface?.name.orEmpty(),
                 binding?.systemInterface?.index ?: -1, binding?.snapshot?.vpnShouldBeMetered != false, false)

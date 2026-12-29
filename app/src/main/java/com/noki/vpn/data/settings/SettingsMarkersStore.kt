@@ -4,6 +4,7 @@ import android.content.SharedPreferences
 import androidx.core.content.edit
 import java.time.Instant
 import java.time.temporal.ChronoUnit
+import java.util.Base64
 
 internal class SettingsMarkersStore(
     private val preferences: SharedPreferences,
@@ -49,16 +50,30 @@ internal class SettingsMarkersStore(
         preferences.edit { putString(KEY_LAST_AUTO_APP_LOG_UPLOAD_AT, now().toString()) }
     }
 
-    fun loadSeenAppNotificationIds(): Set<String> =
-        preferences.getStringSet(KEY_SEEN_APP_NOTIFICATION_IDS, emptySet())
-            ?.filter(String::isNotBlank)?.toSet().orEmpty()
+    private fun loadOrderedSeenAppNotificationIds(owner: String): List<String> {
+        val encoded = preferences.getString("$KEY_SEEN_APP_NOTIFICATION_ORDER:$owner", null) ?: return emptyList()
+        return encoded.lineSequence().mapNotNull { line ->
+            runCatching { String(Base64.getUrlDecoder().decode(line), Charsets.UTF_8) }.getOrNull()
+        }.filter(String::isNotBlank).distinct().toList().takeLast(SEEN_IDS_MAX)
+    }
 
-    fun markAppNotificationsSeen(ids: Collection<String>) {
+    fun loadSeenAppNotificationIds(owner: String): Set<String> = synchronized(SEEN_APP_NOTIFICATION_IDS_LOCK) {
+        loadOrderedSeenAppNotificationIds(owner).toSet()
+    }
+
+    fun markAppNotificationsSeen(owner: String, ids: Collection<String>) {
         val clean = ids.map(String::trim).filter(String::isNotBlank)
         if (clean.isEmpty()) return
         synchronized(SEEN_APP_NOTIFICATION_IDS_LOCK) {
-            val retained = (loadSeenAppNotificationIds() + clean).sorted().takeLast(SEEN_IDS_MAX).toSet()
-            preferences.edit { putStringSet(KEY_SEEN_APP_NOTIFICATION_IDS, retained) }
+            val retained = (loadOrderedSeenAppNotificationIds(owner) + clean).distinct().takeLast(SEEN_IDS_MAX)
+            val encoded = retained.joinToString("\n") { Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(it.toByteArray(Charsets.UTF_8)) }
+            preferences.edit {
+                putString("$KEY_SEEN_APP_NOTIFICATION_ORDER:$owner", encoded)
+                // Neither legacy key identifies the recipient of a past delivery.
+                remove(KEY_SEEN_APP_NOTIFICATION_ORDER)
+                remove(KEY_SEEN_APP_NOTIFICATION_IDS)
+            }
         }
     }
 
@@ -130,6 +145,7 @@ internal class SettingsMarkersStore(
         const val KEY_VPN_RUN_REQUESTED = "vpn_run_requested"
         const val KEY_LAST_AUTO_APP_LOG_UPLOAD_AT = "last_auto_app_log_upload_at"
         const val KEY_SEEN_APP_NOTIFICATION_IDS = "seen_app_notification_ids"
+        const val KEY_SEEN_APP_NOTIFICATION_ORDER = "seen_app_notification_order_v2"
         const val KEY_FREE_TRIAL_NOTIFICATION_USERS = "free_trial_notification_users"
         const val KEY_FREE_TRIAL_DIALOG_USERS = "free_trial_dialog_users"
         const val KEY_LAST_REGISTERED_FCM_TOKEN_HASH = "last_registered_fcm_token_hash"

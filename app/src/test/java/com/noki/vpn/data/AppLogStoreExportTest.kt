@@ -65,6 +65,30 @@ class AppLogStoreExportTest {
     }
 
     @Test
+    fun automaticExportDropsBackendTextAndKeepsOnlyStructuredErrorsAndMetrics() {
+        val log = entry(0, "detail with private-data").copy(
+            errorType = "backend_422", endpointRating = "private-data", serverCountry = "private-data",
+            apiResponseTimeMs = 57, connectionSuccess = false,
+        )
+        val exported = AppLogStore.export(listOf(log, log.copy(message = "private-data", errorType = "private-data")), automatic = true)
+        assertFalse(exported.contains("private-data"))
+        assertTrue(exported.contains("event_0"))
+        assertTrue(exported.contains("error_type=backend_422"))
+        assertTrue(exported.contains("api_response_ms=57"))
+        assertTrue(exported.contains("connection_success=false"))
+        assertTrue(AppLogStore.export(listOf(log)).contains("detail with private-data"))
+    }
+
+    @Test
+    fun manualExportRedactsCamelCaseCredentialsAndUnlabelledJwt() {
+        val details = """{"accessToken":"hidden-a","deviceKey":"hidden-b"} refreshToken=hidden-c eyJhbGciOi.testvalue.signature"""
+        val exported = AppLogStore.export(listOf(entry(0, details)))
+        assertFalse(exported.contains("hidden-"))
+        assertFalse(exported.contains("testvalue"))
+        assertTrue(exported.contains("<redacted>"))
+    }
+
+    @Test
     fun `empty export remains readable`() {
         assertEquals(header + "(no local events yet)\n", AppLogStore.export(emptyList()))
     }

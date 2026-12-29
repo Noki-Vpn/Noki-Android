@@ -1,6 +1,7 @@
 package com.noki.vpn.vpn
 
 import com.noki.vpn.data.EndpointRankingPolicy
+import com.noki.vpn.data.clientLatencyTargetKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -51,16 +52,31 @@ class AndroidUnderlyingNetworkSourceTest {
         })
         val nodes = listOf(com.noki.vpn.data.RuForeignNode("one", "FR", "FR", probeIp = "203.0.113.1"),
             com.noki.vpn.data.RuForeignNode("two", "NL", "NL", probeIp = "203.0.113.2"))
-        assertEquals(mapOf("one" to 21, "two" to 48), sampler.measureNodes(nodes,
-            { it.id }, { it.probeHost }, { it.probePort }, { it.probeIp }))
+        val measured = sampler.measureNodes(nodes, ::clientLatencyTargetKey,
+            { it.probeHost }, { it.probePort }, { it.probeIp })
+        assertEquals(listOf(21, 48), measured.values.sorted())
+        assertEquals(mapOf("one" to 21, "two" to 48), sampler.recentExitLatencies(nodes))
+        assertTrue(sampler.recentExitLatencies(listOf(nodes.first().copy(probeIp = "203.0.113.9"))).isEmpty())
         assertEquals(setOf("203.0.113.1" to "wlan0", "203.0.113.2" to "wlan0"), calls.toSet())
+        val mobile = org.robolectric.shadows.ShadowNetwork.newInstance(103)
+        shadow.setLinkProperties(mobile, android.net.LinkProperties().apply { interfaceName = "rmnet0" })
+        val server = com.noki.vpn.data.VpnServer("one", "FR", "FR", "fr", "example.invalid", null, true,
+            probeIp = "203.0.113.1")
+        val locations = listOf(com.noki.vpn.data.ServerLocation("fr", "FR", "France", "", "example.invalid",
+            isOnline = true, servers = listOf(server)))
+        calls.clear()
+        assertEquals(listOf(21), sampler.measure(locations) { mobile }.values.toList())
+        var admissions = 0
+        assertTrue(sampler.measure(locations) { if (++admissions == 1) mobile else wifi }.isEmpty())
+        assertEquals(listOf("203.0.113.1" to "rmnet0", "203.0.113.1" to "rmnet0"), calls.toList())
         shadow.removeNetwork(wifi)
+        assertTrue(sampler.recentExitLatencies(nodes).isEmpty())
         assertEquals(emptyMap<String, Int>(), sampler.measureNodes(nodes,
             { it.id }, { it.probeHost }, { it.probePort }, { it.probeIp }))
         assertEquals(2, calls.size)
     }
     @Test
-    fun `connection signature tracks addresses and routes but ignores DNS and their ordering`() {
+    fun `connection signature is physical while link metadata tracks addresses and routes`() {
         val network = org.robolectric.shadows.ShadowNetwork.newInstance(101)
         fun links(addresses: List<String>, gateway: String = "192.0.2.1") = android.net.LinkProperties().apply {
             interfaceName = "wlan0"
@@ -81,13 +97,28 @@ class AndroidUnderlyingNetworkSourceTest {
             network, EndpointRankingPolicy.NetworkKind.WIFI, value)
         val addresses = listOf("192.0.2.2/24", "2001:db8::2/64")
         val original = signature(links(addresses))
+        assertTrue(AndroidUnderlyingNetworkSource.connectionSignature(
+            network, EndpointRankingPolicy.NetworkKind.WIFI, links(addresses), 8) !=
+            AndroidUnderlyingNetworkSource.connectionSignature(
+                network, EndpointRankingPolicy.NetworkKind.WIFI, links(addresses), 9))
         val reordered = links(addresses.reversed()).apply {
             javaClass.getDeclaredMethod("addDnsServer", java.net.InetAddress::class.java)
                 .invoke(this, java.net.InetAddress.getByName("192.0.2.53"))
         }
         assertEquals(original, signature(reordered))
-        assertNotEquals(original, signature(links(listOf("192.0.2.3/24", "2001:db8::2/64"))))
-        assertNotEquals(original, signature(links(addresses, "192.0.2.254")))
+        val updatedIp = links(listOf("192.0.2.3/24", "2001:db8::2/64"))
+        val updatedRoute = links(addresses, "192.0.2.254")
+        val addedIp = links(addresses + "2001:db8::3/64")
+        assertEquals(original, signature(updatedIp))
+        assertEquals(original, signature(updatedRoute))
+        assertEquals(original, signature(addedIp))
+        val initialLinks = AndroidUnderlyingNetworkSource.linkSignature(links(addresses))
+        assertEquals(initialLinks, AndroidUnderlyingNetworkSource.linkSignature(reordered))
+        assertNotEquals(initialLinks, AndroidUnderlyingNetworkSource.linkSignature(updatedIp))
+        assertNotEquals(initialLinks, AndroidUnderlyingNetworkSource.linkSignature(updatedRoute))
+        assertNotEquals(initialLinks, AndroidUnderlyingNetworkSource.linkSignature(addedIp))
+        assertNotEquals(original, AndroidUnderlyingNetworkSource.connectionSignature(
+            org.robolectric.shadows.ShadowNetwork.newInstance(102), EndpointRankingPolicy.NetworkKind.WIFI, links(addresses)))
     }
 
     @Test
@@ -97,10 +128,12 @@ class AndroidUnderlyingNetworkSourceTest {
         connectivity.clearAllNetworks()
         val wifi = physicalNetwork(connectivity, 101, wifi = true, validated = true)
         val source = AndroidUnderlyingNetworkSource(context)
-        fun snapshot(ip: String, host: String): UnderlyingNetworkSnapshot {
+        fun snapshot(ip: String, host: String?, active: Boolean = true): UnderlyingNetworkSnapshot {
             val links = android.net.LinkProperties().apply {
                 javaClass.getDeclaredMethod("addDnsServer", java.net.InetAddress::class.java)
                     .invoke(this, java.net.InetAddress.getByName(ip))
+                javaClass.getDeclaredMethod("setUsePrivateDns", Boolean::class.javaPrimitiveType)
+                    .invoke(this, active)
                 javaClass.getDeclaredMethod("setPrivateDnsServerName", String::class.java)
                     .invoke(this, host)
             }
@@ -119,6 +152,11 @@ class AndroidUnderlyingNetworkSourceTest {
         assertTrue(first.details.contains("private_dns=true"))
         assertFalse(first.details.contains("192.0.2.53"))
         assertFalse(first.details.contains("one.example"))
+        val automatic = snapshot("192.0.2.54", null)
+        val disabled = snapshot("192.0.2.54", null, active = false)
+        assertTrue(automatic.details.contains("private_dns=true"))
+        assertTrue(disabled.details.contains("private_dns=false"))
+        assertNotEquals(automatic.dnsSignature, disabled.dnsSignature)
     }
 
     @Test
@@ -130,12 +168,36 @@ class AndroidUnderlyingNetworkSourceTest {
         var observations = 0
         monitor.start { observations++ }
         try {
-            val callback = shadowOf(manager).networkCallbacks.single()
+            val callback = shadowOf(manager).networkCallbacks.single { it !is VpnNetworkMonitor.Companion.DefaultNetworkCallback }
             val network = org.robolectric.shadows.ShadowNetwork.newInstance(101)
             callback.onLinkPropertiesChanged(network, android.net.LinkProperties())
             callback.onLinkPropertiesChanged(network, android.net.LinkProperties())
             shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(25))
             assertEquals(1, observations)
+        } finally { monitor.stop() }
+    }
+
+    @Test
+    fun `default network change refreshes selection without declaring physical loss`() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val connectivity = shadowOf(context.getSystemService(android.net.ConnectivityManager::class.java))
+        connectivity.clearAllNetworks()
+        val wifi = physicalNetwork(connectivity, 101, wifi = true, validated = true)
+        val mobile = physicalNetwork(connectivity, 102, wifi = false, validated = true)
+        val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        val monitor = VpnNetworkMonitor.android(context, AndroidUnderlyingNetworkSource(context), HandlerDelayedTaskScheduler(handler), 25L)
+        val observed = mutableListOf<UnderlyingNetworkSnapshot?>()
+        val lost = mutableListOf<android.net.Network>()
+        monitor.start(onNetworkLost = { lost += it }) { observed += it.candidate }
+        try {
+            shadowOf(handler.looper).idleFor(java.time.Duration.ofMillis(25))
+            val callback = connectivity.networkCallbacks.single { it is VpnNetworkMonitor.Companion.DefaultNetworkCallback }
+            val before = observed.size
+            callback.onLost(wifi)
+            callback.onAvailable(mobile)
+            shadowOf(handler.looper).idleFor(java.time.Duration.ofMillis(25))
+            assertEquals(before + 1, observed.size)
+            assertTrue(lost.isEmpty())
         } finally { monitor.stop() }
     }
 
@@ -154,7 +216,7 @@ class AndroidUnderlyingNetworkSourceTest {
 
         monitor.start(onObservation = emitted::add)
         try {
-            val callback = connectivity.networkCallbacks.single()
+            val callback = connectivity.networkCallbacks.single { it !is VpnNetworkMonitor.Companion.DefaultNetworkCallback }
             callback.onAvailable(wifi)
             callback.onAvailable(cellular)
             dispatch()
@@ -180,7 +242,7 @@ class AndroidUnderlyingNetworkSourceTest {
             val afterUnblock = emitted.size
             shadowOf(handler.looper).idleFor(java.time.Duration.ofSeconds(6))
             assertEquals(afterUnblock, emitted.size)
-            assertTrue(callback === connectivity.networkCallbacks.single())
+            assertTrue(callback === connectivity.networkCallbacks.single { it !is VpnNetworkMonitor.Companion.DefaultNetworkCallback })
         } finally { monitor.stop() }
     }
 
@@ -198,13 +260,13 @@ class AndroidUnderlyingNetworkSourceTest {
         val main = shadowOf(handler.looper)
         monitor.start(onNetworkLost = lost::add) { emitted += it.availability }
         try {
-            val old = connectivity.networkCallbacks.single()
+            val old = connectivity.networkCallbacks.single { it !is VpnNetworkMonitor.Companion.DefaultNetworkCallback }
             old.onAvailable(wifi)
             old.onBlockedStatusChanged(wifi, true)
             main.idleFor(java.time.Duration.ofMillis(25))
             assertEquals(UnderlyingNetworkAvailability.Blocked, emitted.single())
             main.idleFor(java.time.Duration.ofSeconds(1))
-            val fresh = connectivity.networkCallbacks.single()
+            val fresh = connectivity.networkCallbacks.single { it !is VpnNetworkMonitor.Companion.DefaultNetworkCallback }
             assertTrue(old !== fresh)
             fresh.onAvailable(wifi)
             old.onBlockedStatusChanged(wifi, false)
@@ -219,7 +281,7 @@ class AndroidUnderlyingNetworkSourceTest {
             assertEquals(UnderlyingNetworkAvailability.Validated, emitted.last())
             assertEquals(wifi, source.currentSnapshot()?.network)
             main.idleFor(java.time.Duration.ofSeconds(6))
-            assertTrue(fresh === connectivity.networkCallbacks.single())
+            assertTrue(fresh === connectivity.networkCallbacks.single { it !is VpnNetworkMonitor.Companion.DefaultNetworkCallback })
             fresh.onLost(wifi)
             assertEquals(listOf(wifi), lost)
         } finally { monitor.stop() }
@@ -238,13 +300,13 @@ class AndroidUnderlyingNetworkSourceTest {
         fun dispatch() = shadowOf(handler.looper).idleFor(java.time.Duration.ofMillis(25))
 
         monitor.start { }
-        val old = connectivity.networkCallbacks.single()
+        val old = connectivity.networkCallbacks.single { it !is VpnNetworkMonitor.Companion.DefaultNetworkCallback }
         old.onAvailable(wifi)
         old.onBlockedStatusChanged(wifi, true)
         dispatch()
         monitor.start(onObservation = emitted::add)
         try {
-            val current = connectivity.networkCallbacks.single()
+            val current = connectivity.networkCallbacks.single { it !is VpnNetworkMonitor.Companion.DefaultNetworkCallback }
             current.onAvailable(wifi)
             old.onBlockedStatusChanged(wifi, false)
             dispatch()
