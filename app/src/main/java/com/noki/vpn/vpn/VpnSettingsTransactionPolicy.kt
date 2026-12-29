@@ -41,18 +41,18 @@ object VpnSettingsTransactionPolicy {
         advancedSettings.gamingModeEnabled,
     )
 
+    enum class Result { Accepted, RolledBack }
+
     data class RuntimeCommitOutcome(
         val persisted: StoredSettings,
         val runtime: StoredSettings,
         val result: Result,
         val desiredSelectionChanged: Boolean,
     ) {
-        val candidateStale: Boolean
-            get() = result == Result.Accepted && desiredSelectionChanged
         val acceptedForActivation: Boolean
             get() = result == Result.Accepted && !desiredSelectionChanged
         val requiresFreshPrepare: Boolean
-            get() = desiredSelectionChanged && (result == Result.Accepted || result == Result.RolledBack)
+            get() = desiredSelectionChanged && sameRuntimeOwner(runtime, persisted)
         val requiresDomainReapply: Boolean
             get() = acceptedForActivation && !sameRuntimeDomains(runtime, persisted)
     }
@@ -64,17 +64,17 @@ object VpnSettingsTransactionPolicy {
         result: Result,
         persisted: StoredSettings,
     ): RuntimeCommitOutcome {
-        val desiredSelectionChanged = candidateBecameStale(preparationBaseline, persisted)
-        val stale = result == Result.Accepted && desiredSelectionChanged
-        val selected = committed(previousRuntime, candidate, result)
-        val merged = mergeRuntimeOwnedFields(preparationBaseline, selected, persisted, result == Result.Accepted)
+        val accepted = result == Result.Accepted
+        val desiredSelectionChanged = candidateBecameStale(preparationBaseline, persisted) ||
+            (!accepted && !sameRuntimeOwner(previousRuntime, persisted))
+        val merged = if (desiredSelectionChanged) persisted else mergeRuntimeOwnedFields(
+            selected = if (accepted) candidate else previousRuntime,
+            persisted = persisted,
+            acceptSession = accepted,
+        )
         return RuntimeCommitOutcome(
             persisted = merged,
-            runtime = when {
-                stale -> candidate
-                result == Result.Accepted -> withRuntimeDomains(merged, candidate)
-                else -> previousRuntime
-            },
+            runtime = if (accepted && !desiredSelectionChanged) withAppliedRouting(merged, candidate) else previousRuntime,
             result = result,
             desiredSelectionChanged = desiredSelectionChanged,
         )
@@ -91,27 +91,33 @@ object VpnSettingsTransactionPolicy {
         candidate: StoredSettings,
         persisted: StoredSettings,
     ): RuntimeDomainOutcome {
-        val candidateStillOwned = sameRuntimeDomains(persisted, candidate)
+        val candidateStillOwned = sameRuntimeOwner(previous, persisted) && sameRuntimeDomains(persisted, candidate)
         val restoredPersisted = if (candidateStillOwned) {
             withRuntimeDomains(persisted, previous)
         } else {
             persisted
         }
-        return RuntimeDomainOutcome(
-            persisted = restoredPersisted,
-            runtime = withRuntimeDomains(persisted, previous),
-            requiresReapply = !candidateStillOwned,
-        )
+        return acceptRuntimeDomains(previous, restoredPersisted)
     }
 
     fun acceptRuntimeDomains(
         candidate: StoredSettings,
         persisted: StoredSettings,
-    ): RuntimeDomainOutcome = RuntimeDomainOutcome(
-        persisted = persisted,
-        runtime = withRuntimeDomains(persisted, candidate),
-        requiresReapply = !sameRuntimeDomains(persisted, candidate),
-    )
+    ): RuntimeDomainOutcome {
+        val sameOwner = sameRuntimeOwner(candidate, persisted)
+        return RuntimeDomainOutcome(
+            persisted = persisted,
+            runtime = if (sameOwner) withAppliedRouting(persisted, candidate) else candidate,
+            requiresReapply = sameOwner && !sameRuntimeDomains(persisted, candidate),
+        )
+    }
+
+    // Domain rules belong to the running core. Android fixes the application list at TUN creation.
+    private fun withAppliedRouting(base: StoredSettings, source: StoredSettings): StoredSettings =
+        withRuntimeApplications(withRuntimeDomains(base, source), source)
+
+    fun withRuntimeApplications(base: StoredSettings, source: StoredSettings): StoredSettings =
+        base.copy(filterMode = source.filterMode, selectedPackages = source.selectedPackages)
 
     fun sameRuntimeDomains(first: StoredSettings, second: StoredSettings): Boolean {
         return first.advancedSettings.alwaysOnDomains == second.advancedSettings.alwaysOnDomains &&
@@ -127,41 +133,25 @@ object VpnSettingsTransactionPolicy {
         )
     }
 
+    // Token rotation does not change the owner. Compare the stored snapshots, not the
+    // candidate, because a successful challenge may have registered a new device.
+    fun sameRuntimeOwner(first: StoredSettings, second: StoredSettings): Boolean =
+        first.isAuthenticated == second.isAuthenticated &&
+            first.userProfile.backendUserId == second.userProfile.backendUserId &&
+            first.backendDeviceId == second.backendDeviceId && first.backendDeviceKey == second.backendDeviceKey
+
     fun candidateBecameStale(
         previous: StoredSettings,
         persisted: StoredSettings,
     ): Boolean {
-        return persisted.selectionKey() != previous.selectionKey()
+        return !sameRuntimeOwner(previous, persisted) || persisted.selectionKey() != previous.selectionKey()
     }
 
-    enum class Result {
-        Pending,
-        Accepted,
-        RolledBack,
-        FailedClosed,
-    }
-
-    fun <T> committed(
-        previous: T,
-        candidate: T,
-        result: Result,
-    ): T {
-        return when (result) {
-            Result.Accepted -> candidate
-            Result.Pending,
-            Result.RolledBack,
-            Result.FailedClosed,
-            -> previous
-        }
-    }
-
-    fun mergeRuntimeOwnedFields(
-        previous: StoredSettings,
+    private fun mergeRuntimeOwnedFields(
         selected: StoredSettings,
         persisted: StoredSettings,
-        acceptSession: Boolean = true,
+        acceptSession: Boolean,
     ): StoredSettings {
-        if (candidateBecameStale(previous, persisted)) return persisted
         // Keep the latest account data when restoring an older route.
         val session = if (acceptSession) selected else persisted
         val sameDevice = persisted.backendDeviceId.isNotBlank() && session.backendDeviceId == persisted.backendDeviceId
@@ -185,3 +175,9 @@ object VpnSettingsTransactionPolicy {
         )
     }
 }
+
+internal fun sameRuntimeIdentity(baseline: StoredSettings, latest: StoredSettings): Boolean =
+    baseline.isAuthenticated && VpnSettingsTransactionPolicy.sameRuntimeOwner(baseline, latest)
+
+internal fun runtimeAccountUnchanged(baseline: StoredSettings, latest: StoredSettings): Boolean =
+    baseline.isAuthenticated && !VpnSettingsTransactionPolicy.candidateBecameStale(baseline, latest)

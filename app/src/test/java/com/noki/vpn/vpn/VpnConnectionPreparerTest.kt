@@ -257,6 +257,55 @@ class VpnConnectionPreparerTest {
     }
 
     @Test
+    fun `401 for a previous account cannot refresh the replacement account`() = runBlocking {
+        val initial = cachedSettings().copy(backendAccessToken = "old-token", isAuthenticated = true)
+        val store = PreparerStore(initial)
+        val preparer = VpnConnectionPreparer(
+            store = store,
+            currentNetworkKind = { EndpointRankingPolicy.NetworkKind.WIFI },
+            resolveStart = { _, _, _, _ ->
+                store.replace(initial.copy(userProfile = initial.userProfile.copy(backendUserId = "other")))
+                VpnStartCoordinator.StartDecision.Failure(BackendException("expired", 401))
+            },
+            refreshAccessToken = { error("must not refresh another account") },
+        )
+
+        val result = preparer.prepare(VpnPreparationStrategy.FreshOnly) as VpnConnectionPreparer.Outcome.Failure
+
+        assertEquals("selection_changed", result.error.message)
+    }
+
+    @Test
+    fun `401 retry cannot combine a stale request with a changed account route or token`() = runBlocking {
+        val initial = cachedSettings().copy(backendAccessToken = "old-token", isAuthenticated = true)
+        val refreshed = initial.copy(backendAccessToken = "new-token")
+        for (latest in listOf(
+            refreshed.copy(backendDeviceId = "other"),
+            refreshed.copy(userProfile = initial.userProfile.copy(selectedNodeId = "other-node")),
+            refreshed.copy(backendAccessToken = "different-token"),
+        )) {
+            val store = PreparerStore(initial)
+            val preparer = VpnConnectionPreparer(
+                store = store,
+                currentNetworkKind = { EndpointRankingPolicy.NetworkKind.WIFI },
+                resolveStart = { token, _, _, _ ->
+                    assertEquals("old-token", token)
+                    VpnStartCoordinator.StartDecision.Failure(BackendException("expired", 401))
+                },
+                refreshAccessToken = {
+                    store.replace(latest)
+                    refreshed.backendAccessToken
+                },
+            )
+
+            val result = preparer.prepare(VpnPreparationStrategy.FreshOnly) as VpnConnectionPreparer.Outcome.Failure
+
+            assertEquals("selection_changed", result.error.message)
+            assertEquals(latest, store.load())
+        }
+    }
+
+    @Test
     fun `successful nullable refresh remains distinct from preparation timeout`() = runBlocking {
         val settings = cachedSettings().copy(backendAccessToken = "old-token", isAuthenticated = true)
         val preparer = VpnConnectionPreparer(

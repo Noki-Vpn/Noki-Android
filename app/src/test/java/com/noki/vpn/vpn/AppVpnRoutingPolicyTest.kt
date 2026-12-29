@@ -43,4 +43,20 @@ class AppVpnRoutingPolicyTest {
             assertTrue((rules as AppVpnRoutingRules.Ready).requiresOwnerCheck)
         }
     }
+
+    @Test
+    fun tunnelCompatibilityUsesOnlyEffectiveAndroidAppRules() {
+        val selected = setOf("installed.app")
+        val include = AppVpnRoutingPolicy.rules("com.noki.vpn", ONLY_SELECTED, selected) as AppVpnRoutingRules.Ready
+        val exclude = AppVpnRoutingPolicy.rules("com.noki.vpn", ALL_EXCEPT_SELECTED, selected) as AppVpnRoutingRules.Ready
+        val withRemoved = AppVpnRoutingPolicy.rules("com.noki.vpn", ONLY_SELECTED, selected + "gone.app") {
+            it in selected
+        }
+
+        assertTrue(include.capturesSameAppsAs(withRemoved))
+        assertFalse(include.capturesSameAppsAs(include.copy(allowedPackages = setOf("other.app"))))
+        assertFalse(exclude.capturesSameAppsAs(exclude.copy(disallowedPackages = setOf("com.noki.vpn"))))
+        assertFalse(include.capturesSameAppsAs(exclude))
+        assertFalse(include.capturesSameAppsAs(AppVpnRoutingPolicy.rules("com.noki.vpn", ONLY_SELECTED, emptySet())))
+    }
 }

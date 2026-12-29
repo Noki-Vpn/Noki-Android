@@ -45,15 +45,15 @@ val googleWebClientId = providers.gradleProperty("noki.googleWebClientId")
     .get()
 val libboxAarFile = layout.projectDirectory.file("libs/libbox.aar")
 val libboxSourceFile = layout.projectDirectory.file("libs/libbox.SOURCE.zip")
-val libboxSourceSha256 = "43510D4DB0F87B3A97AE3360208269631CFDAD1056F5C5BC6DBFA6CE1CDE0929"
+val libboxSourceSha256 = "74D4AA7931B9E60A98641919A72FC2175BD0F0113D55B4A5569C2DC3DC26C704"
 val geodataFile = layout.projectDirectory.file("src/main/assets/geodata.zip")
 val geodataSha256 = "1BED175676FE335D67B579BAD52DCE0E2C2F618F3C1AE86515D407FFAEEC43F5"
 val geositeLicenseFile = layout.projectDirectory.file("src/main/assets/licenses/geosite/LICENSE")
 val prismalAarFile = layout.projectDirectory.file("libs/prismal-1.0.3.aar")
 val prismalAarSha256 = "40D5EAFC3B68554E0D5E159EA02ECDA8CA86EB32A43DC1B3BAE5C65344C08C2A"
 val supportedAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
-val expectedReleaseVersionCode = 382
-val expectedReleaseVersionName = "2.7.9"
+val expectedReleaseVersionCode = 383
+val expectedReleaseVersionName = "2.7.10"
 
 fun String.toBuildConfigString(): String =
     "\"${replace("\\", "\\\\").replace("\"", "\\\"")}\""
@@ -400,7 +400,7 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.16.1")
     testImplementation("androidx.compose.ui:ui-test-junit4")
-    testImplementation("org.json:json:20240303")
+    testImplementation("org.json:json:20260719")
     androidTestImplementation("androidx.test:core-ktx:1.7.0")
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test.ext:junit-ktx:1.3.0")

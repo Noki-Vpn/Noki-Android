@@ -1,7 +1,11 @@
 package com.noki.vpn.vpn
 
 import com.noki.vpn.data.AppLanguage
+import com.noki.vpn.data.EndpointRankingPolicy
+import com.noki.vpn.data.SettingsRepository
 import com.noki.vpn.data.StoredSettings
+import com.noki.vpn.data.VpnConnectionState
+import java.util.Locale
 
 internal object VpnServiceLogContext {
     fun serverLabel(settings: StoredSettings): String {
@@ -30,5 +34,64 @@ internal object VpnServiceLogContext {
             "us", "usa", "united-states" -> if (language == AppLanguage.RU) "США" else "USA"
             else -> selectedServerCode.uppercase()
         }
+    }
+
+    fun startDetails(
+        generationId: Long,
+        runtimeMode: VpnRuntimeMode,
+        settings: StoredSettings,
+        networkKind: EndpointRankingPolicy.NetworkKind,
+        underlay: UnderlyingNetworkSnapshot?,
+    ): String = buildString {
+        append("generation=").append(generationId)
+        append("; runtime_mode=").append(runtimeMode.name.lowercase(Locale.ROOT))
+        append("; endpoint=").append(settings.profile.endpointCode)
+        append("; proxy_type=").append(settings.profile.proxyType)
+        append("; transport=").append(settings.profile.transport)
+        append("; transport_mode=").append(settings.profile.transportMode)
+        append("; security=").append(settings.profile.security)
+        append("; port=").append(settings.profile.port)
+        append("; network_kind=").append(networkKind.name.lowercase(Locale.ROOT))
+        append("; underlay=").append(underlay?.details.orEmpty())
+    }
+
+    fun failureDetails(
+        reason: String,
+        error: Throwable?,
+        runtimeMode: VpnRuntimeMode,
+        state: VpnConnectionState,
+        settings: StoredSettings?,
+        networkKind: EndpointRankingPolicy.NetworkKind,
+        underlay: UnderlyingNetworkSnapshot?,
+    ): String = buildString {
+        append("reason=").append(reason)
+        append("; error=").append(error?.javaClass?.name.orEmpty())
+        append(":").append(error?.message.orEmpty())
+        append("; runtime_mode=").append(runtimeMode.name.lowercase(Locale.ROOT))
+        append("; state=").append(state.name.lowercase(Locale.ROOT))
+        append("; endpoint=").append(settings?.profile?.endpointCode.orEmpty())
+        append("; network_kind=").append(networkKind.name.lowercase(Locale.ROOT))
+        append("; underlay=").append(underlay?.details.orEmpty())
+    }
+
+    fun logNetworkChange(
+        repository: SettingsRepository,
+        serverLabel: String,
+        previousKind: EndpointRankingPolicy.NetworkKind,
+        next: UnderlyingNetworkSnapshot,
+    ) {
+        repository.recordAppLog(
+            category = "vpn",
+            level = "info",
+            message = "endpoint_network_changed",
+            details = buildString {
+                append("from=${previousKind.name.lowercase(Locale.ROOT)}; ")
+                append("to=${next.kind.name.lowercase(Locale.ROOT)}")
+                append("; underlying_changed=true")
+                append("; vpn_metered=${next.vpnShouldBeMetered}")
+                append("; underlay=${next.details}")
+            },
+            serverCountry = serverLabel,
+        )
     }
 }

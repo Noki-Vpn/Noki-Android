@@ -11,4 +11,8 @@ internal data class UnderlyingNetworkSnapshot(
     val dnsSignature: String = "",
     // Link metadata can change while the Android Network and its live sockets remain usable.
     val linkSignature: String = "",
-)
+) {
+    fun sameMetadata(other: UnderlyingNetworkSnapshot): Boolean =
+        dnsSignature == other.dnsSignature && linkSignature == other.linkSignature &&
+            vpnShouldBeMetered == other.vpnShouldBeMetered
+}

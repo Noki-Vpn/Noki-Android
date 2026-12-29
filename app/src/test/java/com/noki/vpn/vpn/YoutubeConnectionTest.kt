@@ -197,7 +197,7 @@ class YoutubeConnectionTest {
 
     @Before fun installKeyStore() {
         Security.addProvider(object : Provider("YoutubeAdmissionTest", 1.0, "Test-only Android keystore") {
-            init { put("KeyStore.AndroidKeyStore", AppVpnServiceCommandTest.InMemoryAndroidKeyStore::class.java.name) }
+            init { put("KeyStore.AndroidKeyStore", AppVpnServiceTestFixture.InMemoryAndroidKeyStore::class.java.name) }
         })
         WireGuardKeyStore(
             java.io.File(RuntimeEnvironment.getApplication().noBackupFilesDir, "ru-wireguard-device-key-v1.bin"),

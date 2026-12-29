@@ -1,5 +1,6 @@
 package com.noki.vpn.vpn
 
+import com.noki.vpn.data.ServerSelectionMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -114,9 +115,10 @@ class ConnectedWatchdogPolicyTest {
     }
 
     @Test
-    fun unexpectedDropRetriesCurrentServerTwiceBeforeCountryFailover() {
+    fun recoveryTriesCurrentSelectionThenLocationThenAlternatives() {
         assertEquals(
             listOf(
+                ConnectedWatchdogPolicy.RecoveryTarget(strategy = VpnPreparationStrategy.CachedFirst),
                 ConnectedWatchdogPolicy.RecoveryTarget(locationCode = "lv-2"),
                 ConnectedWatchdogPolicy.RecoveryTarget(excludeLocationCode = "lv-2"),
             ),
@@ -125,25 +127,22 @@ class ConnectedWatchdogPolicyTest {
     }
 
     @Test
-    fun transientControlPlaneFailureDoesNotConsumeEndpointAttempt() {
-        assertEquals(
-            ConnectedWatchdogPolicy.PreparationFailureDecision.RetryWithoutConsumingEndpointAttempt,
-            ConnectedWatchdogPolicy.preparationFailureDecision(
-                isTransient = true,
-                preparedSessionAvailable = false,
-            ),
-        )
+    fun unknownNodeOnlyExcludesTheFailedLocationInAutomaticMode() {
+        val alternate = ConnectedWatchdogPolicy.recoveryTargets("lv-2").last()
+        val automatic = checkNotNull(alternate.selection("lv", ServerSelectionMode.AUTO, emptySet()))
+        val country = checkNotNull(alternate.selection("lv", ServerSelectionMode.COUNTRY, emptySet()))
+        assertEquals("lv-2", automatic.excludeLocationCode)
+        assertEquals("lv", country.countryCode)
+        assertEquals(null, country.excludeLocationCode)
     }
 
     @Test
-    fun preparedSessionAllowsRealEndpointAttempt() {
-        assertEquals(
-            ConnectedWatchdogPolicy.PreparationFailureDecision.CountEndpointAttempt,
-            ConnectedWatchdogPolicy.preparationFailureDecision(
-                isTransient = true,
-                preparedSessionAvailable = true,
-            ),
-        )
+    fun knownFailuresExcludeOnlyTheirNodesAndKeepTheSelectedCountryAvailable() {
+        val alternate = ConnectedWatchdogPolicy.recoveryTargets("lv-2").last()
+        val selection = checkNotNull(alternate.selection("lv", ServerSelectionMode.COUNTRY, setOf("A", "B")))
+        assertEquals("lv", selection.countryCode)
+        assertEquals(null, selection.excludeLocationCode)
+        assertEquals(setOf("A", "B"), selection.excludedNodeIds)
     }
 
     @Test

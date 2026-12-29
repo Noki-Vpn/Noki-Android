@@ -181,6 +181,8 @@ class SettingsRepository(private val context: Context) : VpnSessionStore, Endpoi
         entry.optString("public_key_id"), entry.getJSONObject("wireguard").getString("address"),
     )
 
+    internal fun hasPendingRuEntryReleases(): Boolean = preferences.contains("ru_entry_pending_releases")
+
     internal fun loadPendingRuEntryReleases(): List<JSONObject> = synchronized(RU_WIREGUARD_REVOKE_LOCK) {
         val encrypted = preferences.getString("ru_entry_pending_releases", null) ?: return@synchronized emptyList()
         val array = JSONArray(checkNotNull(cipher.decrypt(encrypted)))
@@ -200,9 +202,11 @@ class SettingsRepository(private val context: Context) : VpnSessionStore, Endpoi
     }
 
     internal fun stageRuEntryReleaseAfterStop(entry: JSONObject?) = synchronized(RU_WIREGUARD_REVOKE_LOCK) {
+        // A locked keystore is not evidence that the stored credential is absent.
+        if (entry == null) return@synchronized
         val editor = preferences.edit()
         queueRuEntryRelease(editor, entry)
-        if (ruEntryForStop()?.toString() == entry?.toString()) editor.remove("ru_entry_credential")
+        if (ruEntryForStop()?.toString() == entry.toString()) editor.remove("ru_entry_credential")
         check(editor.commit()) { "ru_entry_release_persist_failed" }
     }
 

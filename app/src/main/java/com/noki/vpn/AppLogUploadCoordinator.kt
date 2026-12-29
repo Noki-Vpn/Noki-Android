@@ -1,9 +1,19 @@
 package com.noki.vpn
 
+import com.noki.vpn.data.AndroidDeviceInfo
+import com.noki.vpn.data.AppDiagnosticLogPolicy
 import com.noki.vpn.data.AppLogAttachment
+import com.noki.vpn.data.BackendApiClient
 import com.noki.vpn.data.SettingsRepository
+import com.noki.vpn.data.SettingsUnavailableException
+import com.noki.vpn.data.StoredSettings
 import com.noki.vpn.data.VpnIncidentReport
+import com.noki.vpn.data.hasSameAuthSessionAs
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
@@ -92,6 +102,91 @@ class AppLogUploadCoordinator(
             check(currentRepository.appLogGeneration() == generation) { "Diagnostic upload owner changed" }
             upload(request.copy(attachments = attachments))
             if (attachments.isNotEmpty() && batch != null) coreLogs.markUploaded(batch)
+        }
+    }
+}
+
+internal class VpnIncidentUploader(
+    private val backendApi: BackendApiClient,
+    private val backgroundScope: CoroutineScope,
+    private val isCurrentService: () -> Boolean,
+) {
+    private val incidentUploadMutex = Mutex()
+
+    fun enqueue(
+        repository: SettingsRepository,
+        settings: StoredSettings,
+        incident: VpnIncidentReport,
+    ) {
+        try {
+            repository.enqueueVpnIncident(incident, settings)
+        } catch (_: SettingsUnavailableException) {
+            // Unavailable diagnostics must not abort recovery or overwrite an unreadable queue.
+            return
+        }
+    }
+
+    fun schedule(repository: SettingsRepository, settings: StoredSettings) {
+        if (!AppDiagnosticLogPolicy.shouldUploadAutomatically(settings.advancedSettings)) return
+        backgroundScope.launch {
+            incidentUploadMutex.withLock {
+                try {
+                    val latest = repository.load()
+                    if (isCurrentService() && latest.hasSameAuthSessionAs(settings)) {
+                        uploadPendingVpnIncidents(repository, latest)
+                    }
+                } catch (_: SettingsUnavailableException) {
+                    // Leave the queue untouched until the account can be verified.
+                    return@withLock
+                }
+            }
+        }
+    }
+
+    private suspend fun uploadPendingVpnIncidents(
+        repository: SettingsRepository,
+        settings: StoredSettings,
+    ) {
+        if (!AppDiagnosticLogPolicy.shouldUploadAutomatically(settings.advancedSettings)) return
+        val token = settings.backendAccessToken?.takeIf(String::isNotBlank) ?: return
+        val coordinator = AppLogUploadCoordinator(
+            exportLogs = repository::exportAppLogs,
+            shouldUploadAutomatically = { false },
+            markAutomaticallyUploaded = {},
+            upload = { request ->
+                val current = repository.load()
+                if (!current.hasSameAuthSessionAs(settings) ||
+                    !AppDiagnosticLogPolicy.shouldUploadAutomatically(current.advancedSettings)
+                ) throw CancellationException("Diagnostic upload no longer permitted")
+                backendApi.uploadAppLogs(
+                    token = request.token,
+                    deviceId = request.deviceId,
+                    deviceKey = request.deviceKey,
+                    deviceName = request.deviceName,
+                    logsText = request.logsText,
+                    incident = request.incident,
+                    attachments = request.attachments,
+                )
+            },
+            repository = repository,
+        )
+        val context = AppLogUploadCoordinator.DeviceContext(
+            token = token,
+            deviceId = settings.backendDeviceId.takeIf(String::isNotBlank),
+            deviceKey = settings.backendDeviceKey.takeIf(String::isNotBlank),
+            deviceName = AndroidDeviceInfo.deviceName(),
+        )
+        for (incident in repository.loadPendingVpnIncidents()) {
+            val uploaded = try {
+                coordinator.uploadIncident(context, incident)
+                true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                false
+            }
+            if (!uploaded) return
+            repository.removePendingVpnIncident(incident.id)
         }
     }
 }

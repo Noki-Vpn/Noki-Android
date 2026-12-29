@@ -8,8 +8,9 @@ import com.noki.vpn.data.DefaultStoredSettingsFactory
 import com.noki.vpn.data.StoredSettings
 import com.noki.vpn.data.VpnConnectionState
 import com.noki.vpn.vpn.AppVpnService
-import com.noki.vpn.vpn.AppVpnServiceCommandTest.InMemoryAndroidKeyStore
+import com.noki.vpn.vpn.AppVpnServiceTestFixture.InMemoryAndroidKeyStore
 import com.noki.vpn.vpn.VpnRuntimeMode
+import com.noki.vpn.vpn.VpnServiceCommands
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import java.security.Provider
@@ -272,7 +273,7 @@ class SettingsMutationEffectTest {
         )
         runtime.applyBackendSyncResult(result, BackendRefreshTrigger.Stats, false, 0L, true)
         assertEquals(true, runtime.repository.load().userProfile.freeTrafficLimitReached)
-        assertEquals(AppVpnService.trafficLimitIntent(app, "owner").action, shadowOf(app).nextStartedService?.action)
+        assertEquals(VpnServiceCommands.trafficLimitIntent(app, "owner").action, shadowOf(app).nextStartedService?.action)
         assertNull(shadowOf(app).nextStartedService)
         assertEquals(VpnConnectionState.FAILED, runtime.uiState.connectionState)
         assertEquals(true, runtime.uiState.tunPresent)
@@ -289,7 +290,7 @@ class SettingsMutationEffectTest {
                 runtime.updateFilterMode(after)
                 assertEquals(after, runtime.repository.load().filterMode)
                 assertEquals(setOf("example.app"), runtime.repository.load().selectedPackages)
-                assertEquals(AppVpnService.restartIntent(app).action, shadowOf(app).nextStartedService?.action)
+                assertEquals(VpnServiceCommands.restartIntent(app).action, shadowOf(app).nextStartedService?.action)
                 runtime.updateFilterMode(after)
                 assertNull(shadowOf(app).nextStartedService)
             }

@@ -11,30 +11,31 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.noki.vpn.data.AndroidDeviceInfo
-import com.noki.vpn.data.BackendApiClient
-import com.noki.vpn.data.BackendRuWireGuardSession
-import com.noki.vpn.data.RuEntryCredential
-import com.noki.vpn.data.RuWireGuardSessionJsonParser
-import com.noki.vpn.data.DeviceIdentity
-import com.noki.vpn.data.BackendException
 import com.noki.vpn.data.AuthTokenRefresher
+import com.noki.vpn.data.BackendApiClient
+import com.noki.vpn.data.BackendException
+import com.noki.vpn.data.BackendRuWireGuardSession
+import com.noki.vpn.data.ClientLatencySampler
+import com.noki.vpn.data.DeviceIdentity
+import com.noki.vpn.data.EndpointRankingPolicy
+import com.noki.vpn.data.PendingLogoutRevocationWorker
 import com.noki.vpn.data.PendingRuWireGuardRevoke
+import com.noki.vpn.data.PinnedServerUnavailableException
+import com.noki.vpn.data.RecentRuRelayCatalog
+import com.noki.vpn.data.RuEntryCredential
+import com.noki.vpn.data.RuForeignNode
+import com.noki.vpn.data.RuWireGuardSessionJsonParser
 import com.noki.vpn.data.ServerSelectionMode
 import com.noki.vpn.data.SettingsRepository
 import com.noki.vpn.data.StoredSettings
-import com.noki.vpn.data.RuForeignNode
-import com.noki.vpn.data.RecentRuRelayCatalog
 import com.noki.vpn.data.WireGuardKeyStore
-import com.noki.vpn.data.ClientLatencySampler
-import com.noki.vpn.data.EndpointRankingPolicy
-import com.noki.vpn.data.PinnedServerUnavailableException
 import com.noki.vpn.data.clientLatencyTargetKey
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withTimeoutOrNull
-import java.util.concurrent.TimeUnit
 
 internal const val RU_ENTRY_PAIR_ATTEMPTS = 3
 
@@ -47,7 +48,8 @@ internal suspend fun BackendApiClient.getOrRegisterRuWireGuardKeyId(
     stillCurrent = stillCurrent,
 ).id
 
-internal data class PreparedRuWireGuardConnection(
+internal class PreparedRuWireGuardConnection(
+    val baseline: StoredSettings,
     val credential: RuEntryCredential,
     val privateKey: ByteArray,
     val exitNodes: List<RuForeignNode>,
@@ -57,6 +59,8 @@ internal data class PreparedRuWireGuardConnection(
     val catalogMs: Long = 0,
     val admissionMs: Long = 0,
 ) {
+    val ipv6EgressAvailable = supportsIpv6(exitNodes.first())
+
     fun supportsIpv6(exit: RuForeignNode) =
         relayDualStackAvailable && credential.wireguard.addressV6 != null && exit.ipv6EgressAvailable
 }
@@ -70,6 +74,7 @@ internal class RuWireGuardConnectionCoordinator(
     private val challengeSigner: (String) -> String = DeviceIdentity::signChallenge,
     private val random: () -> Double = { kotlin.random.Random.nextDouble() },
     private val nowMillis: () -> Long = System::currentTimeMillis,
+    private val stillCurrent: () -> Boolean = { true },
 ) {
     companion object {
         // Only demote a failed path after another relay succeeds on this same network.
@@ -113,7 +118,37 @@ internal class RuWireGuardConnectionCoordinator(
         api.getOrRegisterRuWireGuardKeyId(repository, token, user, device, deviceKey, publicKey, ::current)
     }
 
-    suspend fun renew(settings: StoredSettings, credential: RuEntryCredential): RuEntryCredential {
+    // An expired access token permits one retry for the same account, device and selection.
+    // Re-check the owner on both sides of the suspending refresh to reject a late 401.
+    private suspend fun retryAfter401(settings: StoredSettings, failure: BackendException): StoredSettings {
+        if (failure.statusCode != 401) throw failure
+        fun current(): StoredSettings {
+            val latest = repository.load()
+            check(stillCurrent() && settings.isAuthenticated &&
+                !VpnSettingsTransactionPolicy.candidateBecameStale(settings, latest)) { "selection_changed" }
+            return latest
+        }
+        val latest = current()
+        if (!latest.backendAccessToken.isNullOrBlank() && latest.backendAccessToken != settings.backendAccessToken) {
+            return latest
+        }
+        val tokens = AuthTokenRefresher(repository, api,
+            onRevocationPending = { PendingLogoutRevocationWorker.enqueue(context) },
+        ).refreshStoredTokens()
+        val refreshed = current()
+        if (tokens == null) throw failure
+        check(refreshed.backendAccessToken == tokens.accessToken) { "selection_changed" }
+        return refreshed
+    }
+
+    suspend fun renew(settings: StoredSettings, credential: RuEntryCredential): RuEntryCredential =
+        try {
+            renewOnce(settings, credential)
+        } catch (failure: BackendException) {
+            renewOnce(retryAfter401(settings, failure), credential)
+        }
+
+    private suspend fun renewOnce(settings: StoredSettings, credential: RuEntryCredential): RuEntryCredential {
         val token = settings.backendAccessToken?.takeIf(String::isNotBlank)
             ?: throw IllegalStateException("auth_required")
         val keyId = checkNotNull(credential.publicKeyId)
@@ -140,35 +175,56 @@ internal class RuWireGuardConnectionCoordinator(
         excludedRelays: Set<String> = emptySet(),
         underlaySignature: String? = null,
         standby: RecentRuRelayCatalog.Snapshot? = null,
-    ): PreparedRuWireGuardConnection = withTimeoutOrNull(30_000L) {
-        require(settings.advancedSettings.ruRelayEnabled) {
-            "ru_wireguard_selection_invalid"
+        timeoutMillis: Long = 30_000L,
+    ): PreparedRuWireGuardConnection = withTimeoutOrNull(timeoutMillis) {
+        require(settings.advancedSettings.ruRelayEnabled) { "ru_wireguard_selection_invalid" }
+        var baseline = settings
+        suspend fun attempt(input: StoredSettings): PreparedRuWireGuardConnection {
+            val token = input.backendAccessToken?.takeIf(String::isNotBlank) ?: error("auth_required")
+            val deviceKey = repository.ensureBackendDeviceKey(input.backendDeviceKey)
+            baseline = if (input.backendDeviceId.isNotBlank()) input else registerDevice(input, token, deviceKey)
+            return prepareRegistered(baseline, token, deviceKey, excludedPairs, excludedRelays, underlaySignature, standby)
         }
-        val token = settings.backendAccessToken?.takeIf(String::isNotBlank)
-            ?: throw IllegalStateException("auth_required")
-        val deviceKey = repository.ensureBackendDeviceKey(settings.backendDeviceKey)
-        val device = if (settings.backendDeviceId.isNotBlank()) {
-            settings.backendDeviceId
-        } else {
-            val registered = api.registerDevice(
-                token = token,
-                deviceKey = deviceKey,
-                deviceId = null,
-                deviceName = AndroidDeviceInfo.deviceName(),
-                publicKey = DeviceIdentity.publicKeyBase64(),
-                deviceClaims = DeviceIdentity.deviceClaims(context),
-                platform = "android",
-            )
-            val saved = repository.updateAndReturn { current ->
-                if (current.backendAccessToken != token || !current.advancedSettings.ruRelayEnabled) {
-                    current to false
-                } else {
-                    current.copy(backendDeviceId = registered.id, backendDeviceKey = registered.deviceKey) to true
-                }
+
+        try {
+            attempt(settings)
+        } catch (failure: BackendException) {
+            attempt(retryAfter401(baseline, failure))
+        }
+    } ?: error("ru_wireguard_session_timeout")
+
+    private suspend fun registerDevice(settings: StoredSettings, token: String, deviceKey: String): StoredSettings {
+        val registered = api.registerDevice(
+            token = token,
+            deviceKey = deviceKey,
+            deviceId = null,
+            deviceName = AndroidDeviceInfo.deviceName(),
+            publicKey = DeviceIdentity.publicKeyBase64(),
+            deviceClaims = DeviceIdentity.deviceClaims(context),
+            platform = "android",
+        )
+        val saved = repository.updateAndReturn { current ->
+            if (!stillCurrent() || current.backendAccessToken != token ||
+                VpnSettingsTransactionPolicy.candidateBecameStale(settings, current)) {
+                current to null
+            } else {
+                val registeredSettings = current.copy(backendDeviceId = registered.id, backendDeviceKey = registered.deviceKey)
+                registeredSettings to registeredSettings
             }
-            check(saved) { "selection_changed" }
-            registered.id
         }
+        return checkNotNull(saved) { "selection_changed" }
+    }
+
+    private suspend fun prepareRegistered(
+        settings: StoredSettings,
+        token: String,
+        deviceKey: String,
+        excludedPairs: Set<Pair<String, String>>,
+        excludedRelays: Set<String>,
+        underlaySignature: String?,
+        standby: RecentRuRelayCatalog.Snapshot?,
+    ): PreparedRuWireGuardConnection {
+        val device = settings.backendDeviceId
         val pair = WireGuardKeyStore.android(context).getOrCreate()
         try {
             val publicKey = pair.publicKeyBase64()
@@ -210,7 +266,7 @@ internal class RuWireGuardConnectionCoordinator(
                 if (!transient || credential.relayNodeId in excludedRelays || fallback.isEmpty()) throw error
                 // Offline fallback is bounded by the existing credential's expiry and the gateway ACK.
                 val exits = EndpointRankingPolicy.rankNodes(fallback, { it.id }, { null }, { 1 }, { null }, random = random)
-                return@withTimeoutOrNull PreparedRuWireGuardConnection(credential, pair.privateKey, exits)
+                return PreparedRuWireGuardConnection(settings, credential, pair.privateKey, exits)
             }
             val catalogMs = SystemClock.elapsedRealtime() - startedAt
             EndpointRankingPolicy.requirePinnedServer(settings.userProfile) { id ->
@@ -293,7 +349,7 @@ internal class RuWireGuardConnectionCoordinator(
                             RecentRuRelayCatalog.standby(settings, underlaySignature, snapshot?.startedAt ?: startedAt,
                                 catalog.copy(relays = relays.drop(relayIndex + 1)))
                         } else null
-                        return@withTimeoutOrNull PreparedRuWireGuardConnection(credential, pair.privateKey, relayExits,
+                        return PreparedRuWireGuardConnection(settings, credential, pair.privateKey, relayExits,
                             enrolled = credential !== cachedCredential, relayDualStackAvailable = relay.wireguardDualStackAvailable,
                             standby = standbyPlan, catalogMs = catalogMs, admissionMs = admissionMs)
                     } catch (error: BackendException) {
@@ -307,7 +363,7 @@ internal class RuWireGuardConnectionCoordinator(
             pair.privateKey.fill(0)
             throw error
         }
-    } ?: throw IllegalStateException("ru_wireguard_session_timeout")
+    }
 
     private fun eligibleExits(settings: StoredSettings, exits: List<RuForeignNode>): List<RuForeignNode> = exits.filter { exit ->
         val profile = settings.userProfile
@@ -318,6 +374,102 @@ internal class RuWireGuardConnectionCoordinator(
         }
     }
 
+}
+
+/** Scoped to one startup. A replacement relay shares the original deadline and failed pairs. */
+internal class RuWireGuardStart(val underlay: UnderlyingNetworkSnapshot, initial: StoredSettings) {
+    var baseline = initial
+        private set
+    private val deadline = SystemClock.elapsedRealtime() + 30_000L
+    private val excludedPairs = mutableSetOf<Pair<String, String>>()
+    private val excludedRelays = mutableSetOf<String>()
+    private var standby: RecentRuRelayCatalog.Snapshot? = null
+    private var startedAt = 0L
+    private var preparedAt = 0L
+    var relayFailed = false
+        private set
+    var exitRejected = false
+        private set
+
+    suspend fun prepare(
+        context: Context,
+        repository: SettingsRepository,
+        api: BackendApiClient,
+        stillCurrent: () -> Boolean,
+    ): PreparedRuWireGuardConnection {
+        startedAt = SystemClock.elapsedRealtime()
+        relayFailed = false
+        exitRejected = false
+        val latest = repository.load()
+        check(!VpnSettingsTransactionPolicy.candidateBecameStale(baseline, latest)) { "selection_changed" }
+        val physical = underlay.network ?: error("underlay_unavailable")
+        val coordinator = RuWireGuardConnectionCoordinator(
+            context, repository, api.onNetwork(physical), stillCurrent = stillCurrent,
+        )
+        return try {
+            coordinator.prepare(latest, excludedPairs, excludedRelays, underlay.signature, standby,
+                timeoutMillis = deadline - SystemClock.elapsedRealtime()).also {
+                baseline = it.baseline
+                preparedAt = SystemClock.elapsedRealtime()
+            }
+        } catch (cancelled: CancellationException) {
+            runCatching {
+                if (repository.recoverProvisionalRuWireGuardRevokes(
+                    activeSessionId = null, preparationActive = false,
+                )) PendingRuWireGuardRevokeWorker.enqueue(context)
+            }
+            throw cancelled
+        }
+    }
+
+    class Ready(val exit: RuForeignNode, val latencyMs: Long)
+
+    inline fun confirm(
+        prepared: PreparedRuWireGuardConnection,
+        settings: StoredSettings,
+        nowMillis: () -> Long,
+        diagnostic: (String) -> Unit,
+        probe: (exitId: String, enrollment: Boolean, deadline: Long, hasStandby: Boolean) -> VpnProbeResult?,
+    ): Ready? {
+        val coreReadyAt = SystemClock.elapsedRealtime()
+        val remaining = RU_ENTRY_PAIR_ATTEMPTS - excludedPairs.size
+        for ((index, exit) in prepared.exitNodes.take(remaining).withIndex()) {
+            // A different address family needs a fresh DNS and routing policy on retry.
+            if (prepared.ipv6EgressAvailable != prepared.supportsIpv6(exit)) break
+            val hasStandby = index == 0 && remaining > 1 &&
+                prepared.standby?.matches(settings, underlay.signature, SystemClock.elapsedRealtime()) == true
+            val result = probe(exit.id, prepared.enrolled && index == 0, deadline, hasStandby)
+            val latency = result?.delayMs?.takeIf { VpnReadinessPolicy.accept(it) }
+            diagnostic(
+                "prepare_ms=${preparedAt - startedAt} core_ms=${coreReadyAt - preparedAt} " +
+                    "catalog_ms=${prepared.catalogMs} admission_ms=${prepared.admissionMs} " +
+                    "elapsed_ms=${SystemClock.elapsedRealtime() - startedAt} enrolled=${prepared.enrolled} " +
+                    "attempt=${excludedPairs.size + 1} ready=${latency != null}",
+            )
+            val valid = prepared.credential.expiresAtEpochMillis > nowMillis()
+            if (latency != null && valid) return Ready(exit, latency)
+            val relay = prepared.credential.relayNodeId
+            excludedPairs += relay to exit.id
+            relayFailed = result?.issue == VpnCoreIssue.ENTRY_ROUTE_NO_HANDSHAKE ||
+                (hasStandby && result?.issue == VpnCoreIssue.PROXY_TCP_TIMEOUT)
+            exitRejected = result?.issue == VpnCoreIssue.ENTRY_ROUTE_EXIT_REJECTED
+            if (relayFailed) excludedRelays += relay
+            if (!valid || !exitRejected || SystemClock.elapsedRealtime() >= deadline) break
+        }
+        standby = prepared.standby.takeIf { relayFailed }
+        return null
+    }
+
+    fun canRetry(): Boolean =
+        excludedPairs.size in 1 until RU_ENTRY_PAIR_ATTEMPTS && SystemClock.elapsedRealtime() < deadline
+
+    fun recordSuccess() {
+        if (standby != null && excludedRelays.size == 1) {
+            RuWireGuardConnectionCoordinator.recordFallback(
+                underlay.signature, excludedRelays.single(), SystemClock.elapsedRealtime(),
+            )
+        }
+    }
 }
 
 internal suspend fun awaitRuWireGuardReady(

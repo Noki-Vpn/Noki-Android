@@ -21,11 +21,8 @@ class VpnHandoverPolicyTest {
     @Test
     fun changedUnderlyingWithTunnelRebindsTheExistingRuntime() {
         assertEquals(
-            VpnHandoverPolicy.Plan(
-                action = VpnHandoverPolicy.Action.RebindNetwork,
-                strategy = VpnPreparationStrategy.CachedFirst,
-            ),
-            VpnHandoverPolicy.plan(
+            VpnHandoverPolicy.Action.RebindNetwork,
+            VpnHandoverPolicy.action(
                 hasTunnel = true,
                 activeSignature = "wifi-100",
                 nextSignature = "cell-101",
@@ -37,23 +34,19 @@ class VpnHandoverPolicyTest {
     fun unchangedUnderlyingDoesNothing() {
         assertEquals(
             VpnHandoverPolicy.Action.NoAction,
-            VpnHandoverPolicy.plan(
+            VpnHandoverPolicy.action(
                 hasTunnel = true,
                 activeSignature = "wifi-100",
                 nextSignature = "wifi-100",
-            ).action,
+            ),
         )
     }
 
     @Test
-    fun missingTunnelUsesFreshStartWithTransientCacheFallback() {
-        val plan = VpnHandoverPolicy.plan(
-            hasTunnel = false,
-            activeSignature = null,
-            nextSignature = "wifi-100",
+    fun missingTunnelRequiresFreshStart() {
+        assertEquals(
+            VpnHandoverPolicy.Action.FreshStart,
+            VpnHandoverPolicy.action(hasTunnel = false, activeSignature = null, nextSignature = "wifi-100"),
         )
-
-        assertEquals(VpnHandoverPolicy.Action.FreshStart, plan.action)
-        assertEquals(VpnPreparationStrategy.CachedFirst, plan.strategy)
     }
 }

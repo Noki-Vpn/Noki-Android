@@ -1,6 +1,7 @@
 package com.noki.vpn.vpn
 
 import com.noki.vpn.data.ServerSelectionMode
+import com.noki.vpn.data.VpnSessionSelection
 
 object ConnectedWatchdogPolicy {
     fun automaticRecoveryAllowed(selectionMode: ServerSelectionMode): Boolean = selectionMode != ServerSelectionMode.SERVER
@@ -54,22 +55,17 @@ object ConnectedWatchdogPolicy {
     data class RecoveryTarget(
         val locationCode: String? = null,
         val excludeLocationCode: String? = null,
-        val attempts: Int = 1,
-    )
-
-    enum class PreparationFailureDecision {
-        RetryWithoutConsumingEndpointAttempt,
-        CountEndpointAttempt,
-        PermanentFailure,
-    }
-
-    fun preparationFailureDecision(
-        isTransient: Boolean,
-        preparedSessionAvailable: Boolean,
-    ): PreparationFailureDecision = when {
-        preparedSessionAvailable -> PreparationFailureDecision.CountEndpointAttempt
-        isTransient -> PreparationFailureDecision.RetryWithoutConsumingEndpointAttempt
-        else -> PreparationFailureDecision.PermanentFailure
+        val strategy: VpnPreparationStrategy = VpnPreparationStrategy.FreshOnly,
+    ) {
+        fun selection(countryCode: String, mode: ServerSelectionMode, failedNodes: Set<String>): VpnSessionSelection? {
+            if (locationCode == null && excludeLocationCode == null) return null // Current selection
+            return VpnSessionSelection(
+                countryCode = countryCode,
+                locationCode = locationCode,
+                excludeLocationCode = excludeLocationCode.takeIf { failedNodes.isEmpty() && mode == ServerSelectionMode.AUTO },
+                excludedNodeIds = if (excludeLocationCode != null) failedNodes.toSet() else emptySet(),
+            )
+        }
     }
 
     fun transientRetryDelayMillis(
@@ -86,6 +82,7 @@ object ConnectedWatchdogPolicy {
         if (attempt <= 0) VpnPreparationStrategy.CachedFirst else VpnPreparationStrategy.FreshOnly
 
     fun recoveryTargets(currentLocationCode: String): List<RecoveryTarget> = listOf(
+        RecoveryTarget(strategy = VpnPreparationStrategy.CachedFirst),
         RecoveryTarget(locationCode = currentLocationCode),
         RecoveryTarget(excludeLocationCode = currentLocationCode),
     )

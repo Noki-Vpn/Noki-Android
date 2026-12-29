@@ -163,34 +163,32 @@ class EndpointHealthEventReporter(
         loadSettings = repository::load,
     )
 
-    suspend fun recordEvent(
-        settings: StoredSettings,
-        event: EndpointHealthEvent,
-    ) {
+    suspend fun recordEvent(settings: StoredSettings, event: EndpointHealthEvent) {
+        enqueue(settings, listOf(event))
+        flush(settings)
+    }
+
+    // Startup stores all failed prechecks in one transaction. Upload runs outside the tunnel lock.
+    internal fun enqueue(settings: StoredSettings, events: List<EndpointHealthEvent>) {
         val current = currentSettings(settings) ?: return
-        if (settings.advancedSettings.ruRelayEnabled || settings.advancedSettings.multiHop.enabled ||
-            current.advancedSettings.ruRelayEnabled || current.advancedSettings.multiHop.enabled) {
-            flush(settings)
-            return
-        }
-        if (!AppDiagnosticLogPolicy.shouldUploadAutomatically(current.advancedSettings)) {
-            flush(settings)
-            return
-        }
-        val normalized = EndpointHealthEvents.normalized(event) ?: return
+        if (!settings.isDirect() || !current.permitsHealthEvents()) return
+        val normalized = events.mapNotNull(EndpointHealthEvents::normalized)
+        if (normalized.isEmpty()) return
         try {
             store.updateEndpointHealthEventQueue { queue ->
-                val latest = currentSettings(settings)
-                if (latest != null && !latest.advancedSettings.ruRelayEnabled && !latest.advancedSettings.multiHop.enabled &&
-                    AppDiagnosticLogPolicy.shouldUploadAutomatically(latest.advancedSettings)) {
+                if (currentSettings(settings)?.permitsHealthEvents() == true) {
                     (queue + normalized).takeLast(EndpointHealthEvents.MAX_QUEUE_SIZE)
                 } else queue
             }
         } catch (_: SettingsUnavailableException) {
-            return
+            // Keep the existing queue intact while the key is unavailable.
         }
-        flush(settings)
     }
+
+    private fun StoredSettings.isDirect() = !advancedSettings.ruRelayEnabled && !advancedSettings.multiHop.enabled
+
+    private fun StoredSettings.permitsHealthEvents() =
+        isDirect() && AppDiagnosticLogPolicy.shouldUploadAutomatically(advancedSettings)
 
     suspend fun flush(settings: StoredSettings): Unit = try {
         endpointHealthFlushMutex.withLock {
@@ -242,8 +240,7 @@ class EndpointHealthEventReporter(
         health: EndpointHealth?,
     ) {
         val current = currentSettings(settings) ?: return
-        if (settings.advancedSettings.ruRelayEnabled || settings.advancedSettings.multiHop.enabled ||
-            current.advancedSettings.ruRelayEnabled || current.advancedSettings.multiHop.enabled) return
+        if (!settings.isDirect() || !current.isDirect()) return
         if (!AppDiagnosticLogPolicy.shouldUploadAutomatically(current.advancedSettings)) {
             flush(settings)
             return

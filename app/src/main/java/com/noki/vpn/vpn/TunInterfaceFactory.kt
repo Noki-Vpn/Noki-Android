@@ -67,14 +67,7 @@ internal class AndroidTunInterfaceFactory(
         builder.addAddress(VpnTunnelPolicy.TUN_IPV6, 128).addRoute("::", 0)
         builder.applyDefaultUnderlyingNetworkMetadata(underlay)
 
-        val routingRules = AppVpnRoutingPolicy.rules(
-            appPackageName = service.packageName,
-            filterMode = settings.filterMode,
-            selectedPackages = settings.selectedPackages,
-            isInstalled = { candidate ->
-                runCatching { service.packageManager.getApplicationInfo(candidate, 0) }.isSuccess
-            },
-        )
+        val routingRules = service.installedPackageRules(settings)
         if (routingRules is AppVpnRoutingRules.Rejected) {
             throw TunInterfaceConfigurationException(routingRules.failureReason)
         }

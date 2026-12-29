@@ -32,6 +32,7 @@ class VpnSettingsTransactionPolicyTest {
         assertEquals("LV", committed.persisted.userProfile.selectedCountryCode)
         assertEquals(baseline.userProfile.serverSelectionMode, committed.persisted.userProfile.serverSelectionMode)
         assertEquals(latest.selectedPackages, committed.persisted.selectedPackages)
+        assertEquals(candidate.selectedPackages, committed.runtime.selectedPackages)
     }
 
     @Test
@@ -79,7 +80,7 @@ class VpnSettingsTransactionPolicyTest {
         val outcome = VpnSettingsTransactionPolicy.commitRuntimeCandidate(
             baseline, baseline, baseline, VpnSettingsTransactionPolicy.Result.Accepted, latest,
         )
-        assertTrue(outcome.candidateStale)
+        assertEquals(false, outcome.acceptedForActivation)
         assertTrue(outcome.requiresFreshPrepare)
         assertEquals(latest.advancedSettings.multiHop, outcome.persisted.advancedSettings.multiHop)
     }
@@ -109,7 +110,7 @@ class VpnSettingsTransactionPolicyTest {
     }
 
     @Test
-    fun onlyAcceptedOrRolledBackChangedSelectionsRequestPreparation() {
+    fun changedSelectionRequestsPreparationAfterCommitOrRollback() {
         val baseline = DefaultStoredSettingsFactory.create()
         for (result in VpnSettingsTransactionPolicy.Result.entries) {
             for (changed in listOf(false, true)) {
@@ -119,11 +120,8 @@ class VpnSettingsTransactionPolicyTest {
                 val outcome = VpnSettingsTransactionPolicy.commitRuntimeCandidate(
                     baseline, baseline, baseline, result, persisted,
                 )
-                assertEquals(changed && result == VpnSettingsTransactionPolicy.Result.Accepted, outcome.candidateStale)
-                assertEquals(changed && result in listOf(
-                    VpnSettingsTransactionPolicy.Result.Accepted,
-                    VpnSettingsTransactionPolicy.Result.RolledBack,
-                ), outcome.requiresFreshPrepare)
+                assertEquals(!changed && result == VpnSettingsTransactionPolicy.Result.Accepted, outcome.acceptedForActivation)
+                assertEquals(changed, outcome.requiresFreshPrepare)
             }
         }
     }
@@ -178,9 +176,9 @@ class VpnSettingsTransactionPolicyTest {
             persisted = desiredAfterFirstPrepare,
         )
 
-        assertTrue(firstCommit.candidateStale)
+        assertEquals(false, firstCommit.acceptedForActivation)
         assertEquals(initial.profile, firstCommit.persisted.profile)
-        assertEquals(false, secondCommit.candidateStale)
+        assertTrue(secondCommit.acceptedForActivation)
         assertEquals("germany.example", secondCommit.persisted.profile.host)
     }
 
@@ -232,18 +230,21 @@ class VpnSettingsTransactionPolicyTest {
             advancedSettings = previous.advancedSettings.copy(alwaysOnDomains = listOf("candidate.example")),
         )
         val persisted = previous.copy(
+            selectedPackages = setOf("pending.app"),
             advancedSettings = previous.advancedSettings.copy(alwaysOnDomains = listOf("newer.example")),
         )
 
         val outcome = VpnSettingsTransactionPolicy.rollbackRuntimeDomains(previous, candidate, persisted)
 
         assertEquals(listOf("newer.example"), outcome.persisted.advancedSettings.alwaysOnDomains)
+        assertEquals(persisted.selectedPackages, outcome.persisted.selectedPackages)
+        assertEquals(previous.selectedPackages, outcome.runtime.selectedPackages)
         assertEquals(previous.advancedSettings.alwaysOnDomains, outcome.runtime.advancedSettings.alwaysOnDomains)
         assertEquals(true, outcome.requiresReapply)
     }
 
     @Test
-    fun successfulRuntimeDomainCommitMergesLatestSnapshotAndReappliesNewerDomains() {
+    fun domainCommitKeepsCapturedApplicationsAndReappliesNewerDomains() {
         val previous = DefaultStoredSettingsFactory.create()
         val candidate = previous.copy(
             advancedSettings = previous.advancedSettings.copy(
@@ -258,11 +259,90 @@ class VpnSettingsTransactionPolicyTest {
 
         val outcome = VpnSettingsTransactionPolicy.acceptRuntimeDomains(candidate, persisted)
 
-        assertEquals(AppFilterMode.ONLY_SELECTED, outcome.runtime.filterMode)
-        assertEquals(setOf("fresh.package"), outcome.runtime.selectedPackages)
+        assertEquals(persisted, outcome.persisted)
+        assertEquals(candidate.filterMode, outcome.runtime.filterMode)
+        assertEquals(candidate.selectedPackages, outcome.runtime.selectedPackages)
         assertEquals(listOf("candidate.example"), outcome.runtime.advancedSettings.bypassDomains)
         assertEquals(listOf("newer.example"), outcome.persisted.advancedSettings.bypassDomains)
         assertEquals(true, outcome.requiresReapply)
+    }
+
+    @Test
+    fun coreRefreshUsesNewProfileWithoutActivatingPendingAppEdits() {
+        val active = DefaultStoredSettingsFactory.create().copy(
+            filterMode = AppFilterMode.ALL_EXCEPT_SELECTED,
+            selectedPackages = setOf("old.exclusion"),
+        )
+        val latest = active.copy(filterMode = AppFilterMode.ONLY_SELECTED, selectedPackages = setOf("new.app"))
+        val prepared = latest.copy(profile = latest.profile.copy(host = "new.example"))
+        val candidate = VpnSettingsTransactionPolicy.withRuntimeApplications(prepared, active)
+
+        val outcome = VpnSettingsTransactionPolicy.commitRuntimeCandidate(
+            latest, active, candidate, VpnSettingsTransactionPolicy.Result.Accepted, latest,
+        )
+
+        assertTrue(outcome.acceptedForActivation)
+        assertEquals(prepared.profile, outcome.runtime.profile)
+        assertEquals(active.filterMode, outcome.runtime.filterMode)
+        assertEquals(active.selectedPackages, outcome.runtime.selectedPackages)
+        assertEquals(latest.filterMode, outcome.persisted.filterMode)
+        assertEquals(latest.selectedPackages, outcome.persisted.selectedPackages)
+    }
+
+    @Test
+    fun newTunnelAppliesItsInstalledPackagesWithoutErasingTheSavedSelection() {
+        val active = DefaultStoredSettingsFactory.create()
+        val desired = active.copy(
+            filterMode = AppFilterMode.ONLY_SELECTED,
+            selectedPackages = setOf("installed.app", "gone.app"),
+        )
+        val candidate = desired.copy(selectedPackages = setOf("installed.app"))
+
+        val outcome = VpnSettingsTransactionPolicy.commitRuntimeCandidate(
+            desired, active, candidate, VpnSettingsTransactionPolicy.Result.Accepted, desired,
+        )
+
+        assertTrue(outcome.acceptedForActivation)
+        assertEquals(candidate.filterMode, outcome.runtime.filterMode)
+        assertEquals(candidate.selectedPackages, outcome.runtime.selectedPackages)
+        assertEquals(desired.selectedPackages, outcome.persisted.selectedPackages)
+    }
+
+    @Test
+    fun accountOrDeviceChangeRejectsInFlightCommitEvenWithIdenticalRouteAndPlan() {
+        val original = DefaultStoredSettingsFactory.create().copy(
+            isAuthenticated = true, backendDeviceId = "device", backendDeviceKey = "key",
+        )
+        val candidate = original.copy(profile = original.profile.copy(host = "stale.example"))
+        for (latest in listOf(
+            original.copy(isAuthenticated = false),
+            original.copy(userProfile = original.userProfile.copy(backendUserId = "other")),
+            original.copy(backendDeviceId = "other"),
+            original.copy(backendDeviceKey = "other"),
+        )) {
+            val outcome = VpnSettingsTransactionPolicy.commitRuntimeCandidate(
+                original, original, candidate, VpnSettingsTransactionPolicy.Result.Accepted, latest,
+            )
+            assertEquals(false, outcome.acceptedForActivation)
+            assertEquals(false, outcome.requiresFreshPrepare)
+            assertEquals(latest, outcome.persisted)
+            assertEquals(original, outcome.runtime)
+        }
+    }
+
+    @Test
+    fun domainRollbackCannotRestoreAnotherAccountsRules() {
+        val previous = DefaultStoredSettingsFactory.create()
+        val candidate = previous.copy(
+            advancedSettings = previous.advancedSettings.copy(bypassDomains = listOf("candidate.example")),
+        )
+        val latest = candidate.copy(userProfile = candidate.userProfile.copy(backendUserId = "other"))
+
+        val outcome = VpnSettingsTransactionPolicy.rollbackRuntimeDomains(previous, candidate, latest)
+
+        assertEquals(latest, outcome.persisted)
+        assertEquals(previous, outcome.runtime)
+        assertEquals(false, outcome.requiresReapply)
     }
 
     @Test
@@ -295,7 +375,9 @@ class VpnSettingsTransactionPolicyTest {
             advancedSettings = previous.advancedSettings.copy(manualEndpointCode = "new-manual"),
         )
 
-        val committed = VpnSettingsTransactionPolicy.mergeRuntimeOwnedFields(previous, candidate, persisted)
+        val committed = VpnSettingsTransactionPolicy.commitRuntimeCandidate(
+            previous, previous, candidate, VpnSettingsTransactionPolicy.Result.Accepted, persisted,
+        ).persisted
 
         assertEquals(previous.profile, committed.profile)
         assertEquals("new-manual", committed.advancedSettings.manualEndpointCode)
@@ -310,7 +392,9 @@ class VpnSettingsTransactionPolicyTest {
             userProfile = previous.userProfile.copy(selectedCountryCode = "DE"),
         )
 
-        val committed = VpnSettingsTransactionPolicy.mergeRuntimeOwnedFields(previous, candidate, persisted)
+        val committed = VpnSettingsTransactionPolicy.commitRuntimeCandidate(
+            previous, previous, candidate, VpnSettingsTransactionPolicy.Result.Accepted, persisted,
+        ).persisted
 
         assertEquals(previous.profile, committed.profile)
         assertEquals("DE", committed.userProfile.selectedCountryCode)
@@ -323,21 +407,27 @@ class VpnSettingsTransactionPolicyTest {
             backendDeviceId = "device", backendDeviceAccessRole = "owner",
         )
         val selected = previous.copy(profile = previous.profile.copy(host = "new.example"))
-        val persisted = previous.copy(backendDeviceAccessRole = "invited")
-        val merged = VpnSettingsTransactionPolicy.mergeRuntimeOwnedFields(previous, selected, persisted)
+        val persisted = previous.copy(backendDeviceAccessRole = "invited", backendAccessToken = "rotated")
+        val merged = VpnSettingsTransactionPolicy.commitRuntimeCandidate(
+            previous, previous, selected, VpnSettingsTransactionPolicy.Result.Accepted, persisted,
+        ).persisted
         assertEquals("invited", merged.backendDeviceAccessRole)
         assertEquals(selected.profile, merged.profile)
         val differentDevice = selected.copy(backendDeviceId = "registered")
-        val registered = VpnSettingsTransactionPolicy.mergeRuntimeOwnedFields(previous, differentDevice, persisted)
+        val registered = VpnSettingsTransactionPolicy.commitRuntimeCandidate(
+            previous, previous, differentDevice, VpnSettingsTransactionPolicy.Result.Accepted, persisted,
+        ).persisted
         assertEquals("owner", registered.backendDeviceAccessRole)
         assertEquals("registered", registered.backendDeviceId)
+        assertEquals("rotated", registered.backendAccessToken)
     }
 
     @Test
-    fun rollbackRestoresTransportWithoutRollingBackAccount() {
+    fun rollbackCannotReplaceAnotherDevicesTransport() {
         val old = DefaultStoredSettingsFactory.create().copy(backendDeviceId = "old", backendDeviceAccessRole = "owner")
         val updated = old.copy(
             backendDeviceId = "active", backendDeviceAccessRole = "invited",
+            profile = old.profile.copy(host = "active.example"),
             userProfile = old.userProfile.copy(selectedPlanCodeRaw = "free-new"),
         )
         val result = VpnSettingsTransactionPolicy.commitRuntimeCandidate(
@@ -362,11 +452,9 @@ class VpnSettingsTransactionPolicyTest {
             ),
         )
 
-        val committed = VpnSettingsTransactionPolicy.mergeRuntimeOwnedFields(
-            previous = previous,
-            selected = candidate,
-            persisted = persisted,
-        )
+        val committed = VpnSettingsTransactionPolicy.commitRuntimeCandidate(
+            previous, previous, candidate, VpnSettingsTransactionPolicy.Result.Accepted, persisted,
+        ).persisted
 
         assertEquals("candidate.example", committed.profile.host)
         assertEquals(AppFilterMode.ONLY_SELECTED, committed.filterMode)
@@ -376,33 +464,18 @@ class VpnSettingsTransactionPolicyTest {
     }
 
     @Test
-    fun acceptedCandidateBecomesCommittedSettings() {
-        assertEquals(
-            "candidate",
-            VpnSettingsTransactionPolicy.committed(
-                previous = "previous",
-                candidate = "candidate",
-                result = VpnSettingsTransactionPolicy.Result.Accepted,
-            ),
-        )
-    }
+    fun rollbackRestoresThePreviousTransportAndKeepsTheRefreshedAccount() {
+        val previous = DefaultStoredSettingsFactory.create()
+        val failed = previous.copy(profile = previous.profile.copy(host = "failed.example"))
+        val latest = failed.copy(backendAccessToken = "rotated")
 
-    @Test
-    fun pendingAndFailedCandidatesKeepPreviousSettings() {
-        listOf(
-            VpnSettingsTransactionPolicy.Result.Pending,
-            VpnSettingsTransactionPolicy.Result.RolledBack,
-            VpnSettingsTransactionPolicy.Result.FailedClosed,
-        ).forEach { result ->
-            assertEquals(
-                "previous",
-                VpnSettingsTransactionPolicy.committed(
-                    previous = "previous",
-                    candidate = "candidate",
-                    result = result,
-                ),
-            )
-        }
+        val outcome = VpnSettingsTransactionPolicy.commitRuntimeCandidate(
+            previous, previous, failed, VpnSettingsTransactionPolicy.Result.RolledBack, latest,
+        )
+
+        assertEquals(previous, outcome.runtime)
+        assertEquals(previous.profile, outcome.persisted.profile)
+        assertEquals("rotated", outcome.persisted.backendAccessToken)
     }
 }
 

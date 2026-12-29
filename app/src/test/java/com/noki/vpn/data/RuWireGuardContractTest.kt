@@ -6,6 +6,11 @@ import com.noki.vpn.BackendSyncCoordinator
 import com.noki.vpn.BackendSyncRequest
 import com.noki.vpn.ProfileAvatarLoader
 import com.noki.vpn.vpn.RuWireGuardConnectionCoordinator
+import com.noki.vpn.vpn.PreparedRuWireGuardConnection
+import com.noki.vpn.vpn.RuWireGuardStart
+import com.noki.vpn.vpn.UnderlyingNetworkSnapshot
+import com.noki.vpn.vpn.VpnCoreIssue
+import com.noki.vpn.vpn.VpnProbeResult
 import com.noki.vpn.vpn.getOrRegisterRuWireGuardKeyId
 import java.time.Instant
 import java.util.concurrent.CountDownLatch
@@ -137,6 +142,108 @@ class RuWireGuardContractTest {
             repository.updateSettings { it.copy(advancedSettings = it.advancedSettings.copy(ruRelayEnabled = false)) }
             repository.updateSettings { settings }
             assertEquals(null, take())
+        }
+    }
+
+    private fun expiredRuApi(onRequest: (String) -> Unit): BackendApiClient {
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val path = request.url.encodedPath
+            onRequest(path)
+            val response = Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+            if (path == "/v1/auth/refresh") {
+                response.code(200).message("OK")
+                    .body("""{"access_token":"rotated"}""".toResponseBody("application/json".toMediaType()))
+            } else {
+                response.code(401).message("Expired")
+                    .body("""{"detail":"expired"}""".toResponseBody("application/json".toMediaType()))
+            }
+            response.build()
+        }.build()
+        return BackendApiClient(client, "https://api.example")
+    }
+
+    @Test fun ruStartUsesACurrentTokenAndCatalogOnlyOnTheOriginalNetwork() = runBlocking {
+        withCachedEntry { context, repository, _, exit, entry ->
+            val initial = repository.updateSettings { it.copy(backendRefreshToken = "refresh") }
+            val network = "cell-401"
+            RecentRuRelayCatalog.invalidate()
+            val paths = mutableListOf<String>()
+            val api = expiredRuApi { path ->
+                paths += path
+                if (path == "/v1/vpn/ru-relays") {
+                    val rotated = repository.updateSettings { it.copy(backendAccessToken = "rotated") }
+                    RecentRuRelayCatalog.remember(RecentRuRelayCatalog.invalidate(),
+                        android.os.SystemClock.elapsedRealtime(), network, "rotated", currentDevice(rotated),
+                        rotated.userProfile, sharedCatalog(entry, exit))
+                }
+            }
+            val result = RuWireGuardConnectionCoordinator(context, repository, api).prepare(initial, underlaySignature = network)
+            try {
+                assertEquals(listOf("/v1/vpn/ru-relays"), paths)
+                assertEquals("rotated", result.baseline.backendAccessToken)
+                assertEquals(entry, result.credential.relayNodeId)
+            } finally {
+                result.privateKey.fill(0)
+            }
+        }
+    }
+
+    @Test fun lateRuStart401CannotRefreshForAnotherDevice() = runBlocking {
+        withCachedEntry { context, repository, _, _, _ ->
+            val initial = repository.updateSettings { it.copy(backendRefreshToken = "refresh") }
+            val paths = mutableListOf<String>()
+            val api = expiredRuApi { path ->
+                paths += path
+                repository.updateSettings { it.copy(backendDeviceId = "44444444-4444-4444-8444-444444444444") }
+            }
+            val coordinator = RuWireGuardConnectionCoordinator(context, repository, api)
+            val failure = runCatching { coordinator.prepare(initial) }.exceptionOrNull()
+            assertEquals("selection_changed", failure?.message)
+            assertEquals(listOf("/v1/vpn/ru-relays"), paths)
+        }
+    }
+
+    @Test fun stoppedLeaseDoesNotRetryItsChallengeWhenRefreshCompletes() = runBlocking {
+        withCachedEntry { context, repository, _, _, _ ->
+            val initial = repository.updateSettings { it.copy(backendRefreshToken = "refresh") }
+            val credential = RuWireGuardSessionJsonParser.parseEntryCredential(checkNotNull(repository.ruEntryForStop()))
+            val paths = mutableListOf<String>()
+            var current = true
+            val api = expiredRuApi { path ->
+                paths += path
+                if (path == "/v1/auth/refresh") current = false
+            }
+            val coordinator = RuWireGuardConnectionCoordinator(context, repository, api, stillCurrent = { current })
+            val failure = runCatching { coordinator.renew(initial, credential) }.exceptionOrNull()
+            assertEquals("selection_changed", failure?.message)
+            assertEquals(listOf("/v1/devices/challenge", "/v1/auth/refresh"), paths)
+        }
+    }
+
+    @Test fun changingRelayDoesNotResetAttemptCountOrDeadline() = runBlocking {
+        withCachedEntry { _, repository, settings, _, _ ->
+            val lease = RuWireGuardSessionJsonParser.parseEntryCredential(checkNotNull(repository.ruEntryForStop()))
+            val network = UnderlyingNetworkSnapshot(EndpointRankingPolicy.NetworkKind.WIFI, "wifi", false, "")
+            val start = RuWireGuardStart(network, settings)
+            val deadlines = mutableListOf<Long>()
+            val probes = mutableListOf<String>()
+            fun reject(credential: RuEntryCredential, vararg exits: String) {
+                val prepared = PreparedRuWireGuardConnection(settings, credential, ByteArray(32),
+                    exits.map { RuForeignNode(it, "Exit", "NL") })
+                val ready = start.confirm(prepared, settings, System::currentTimeMillis, {}) { exit, _, deadline, _ ->
+                    probes += exit
+                    deadlines += deadline
+                    VpnProbeResult(null, VpnCoreIssue.ENTRY_ROUTE_EXIT_REJECTED)
+                }
+                assertEquals(null, ready)
+            }
+            reject(lease, "first", "second")
+            assertTrue(start.canRetry())
+            reject(lease.copy(relayNodeId = "backup"), "third", "fourth")
+            assertFalse(start.canRetry())
+            assertEquals(listOf("first", "second", "third"), probes)
+            assertEquals(1, deadlines.distinct().size)
         }
     }
 
@@ -755,7 +862,7 @@ class RuWireGuardContractTest {
     private suspend fun withCachedEntry(legacy: Boolean = false, action: suspend (android.content.Context, SettingsRepository, StoredSettings, String, String) -> Unit) {
         val context = org.robolectric.RuntimeEnvironment.getApplication()
         val provider = object : java.security.Provider("RuSelectionTest", 1.0, "Test-only Android keystore") {
-            init { put("KeyStore.AndroidKeyStore", com.noki.vpn.vpn.AppVpnServiceCommandTest.InMemoryAndroidKeyStore::class.java.name) }
+            init { put("KeyStore.AndroidKeyStore", com.noki.vpn.vpn.AppVpnServiceTestFixture.InMemoryAndroidKeyStore::class.java.name) }
         }
         java.security.Security.addProvider(provider)
         try {

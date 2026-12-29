@@ -82,7 +82,7 @@ internal class VpnNotificationFactory(
                 PendingIntent.getService(
                     context,
                     1,
-                    AppVpnService.stopIntent(context),
+                    VpnServiceCommands.stopIntent(context),
                     PENDING_INTENT_FLAGS,
                 ),
             )
@@ -92,7 +92,7 @@ internal class VpnNotificationFactory(
                 PendingIntent.getForegroundService(
                     context,
                     2,
-                    AppVpnService.restartIntent(context),
+                    VpnServiceCommands.restartIntent(context),
                     PENDING_INTENT_FLAGS,
                 ),
             )

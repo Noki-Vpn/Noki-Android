@@ -7,6 +7,7 @@ import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import com.noki.vpn.data.VpnConnectionState
 import com.noki.vpn.vpn.AppVpnService
+import com.noki.vpn.vpn.VpnServicePublication
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -45,13 +46,13 @@ class NokiQuickSettingsTileServiceTest {
     }
 
     private fun publish(state: VpnConnectionState, reason: String? = null) {
-        ReflectionHelpers.setStaticField(AppVpnService::class.java, "liveRuntimeState", previous.copy(state = state, reason = reason))
+        ReflectionHelpers.setStaticField(VpnServicePublication::class.java, "state", previous.copy(state = state, reason = reason))
         application.sendBroadcast(Intent(AppVpnService.ACTION_STATE_CHANGED).setPackage(application.packageName))
         ShadowLooper.idleMainLooper()
     }
 
     @After fun restoreRuntime() {
-        ReflectionHelpers.setStaticField(AppVpnService::class.java, "liveRuntimeState", previous)
+        ReflectionHelpers.setStaticField(VpnServicePublication::class.java, "state", previous)
     }
 
     @Test fun `open shade follows completed stop and failures without rebinding the tile`() {

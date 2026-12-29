@@ -83,15 +83,19 @@ elif mode=='extract':
     actual={'python':sys.version.split()[0],'zlib':zlib.ZLIB_VERSION,'zlib_runtime':zlib.ZLIB_RUNTIME_VERSION}
     assert actual==inputs['packaging'], 'Packaging runtime mismatch: expected '+str(inputs['packaging'])+', actual '+str(actual)
     assert inputs['source_commit']=='55faa763f986f4ca8a492d9b2719bc6330d2bef5'
-    assert inputs['version'] in ('1.14.1-extended-2.7.2-nokinv-28','1.14.1-extended-2.7.2-nokinv-30','1.14.1-extended-2.7.2-nokinv-31','1.14.1-extended-2.7.2-nokinv-32','1.14.1-extended-2.7.2-nokinv-33','1.14.1-extended-2.7.2-nokinv-34','1.14.1-extended-2.7.2-nokinv-35','1.14.1-extended-2.7.2-nokinv-36','1.14.1-extended-2.7.2-nokinv-37','1.14.1-extended-2.7.2-nokinv-38','1.14.1-extended-2.7.2-nokinv-39','1.14.1-extended-2.7.2-nokinv-40','1.14.1-extended-2.7.2-nokinv-41','1.14.1-extended-2.7.2-nokinv-41-android.1','1.14.1-extended-2.7.2-nokinv-41-android.2','1.14.1-extended-2.7.2-nokinv-41-android.3')
+    assert inputs['version'] in ('1.14.1-extended-2.7.2-nokinv-28','1.14.1-extended-2.7.2-nokinv-30','1.14.1-extended-2.7.2-nokinv-31','1.14.1-extended-2.7.2-nokinv-32','1.14.1-extended-2.7.2-nokinv-33','1.14.1-extended-2.7.2-nokinv-34','1.14.1-extended-2.7.2-nokinv-35','1.14.1-extended-2.7.2-nokinv-36','1.14.1-extended-2.7.2-nokinv-37','1.14.1-extended-2.7.2-nokinv-38','1.14.1-extended-2.7.2-nokinv-39','1.14.1-extended-2.7.2-nokinv-40','1.14.1-extended-2.7.2-nokinv-41','1.14.1-extended-2.7.2-nokinv-41-android.1','1.14.1-extended-2.7.2-nokinv-41-android.2','1.14.1-extended-2.7.2-nokinv-41-android.3','1.14.1-extended-2.7.2-nokinv-41-android.4')
     assert inputs['local_source_commit']=='0d157d028f75f0e5f554f5b0aa53863fce4a0a1c'
     assert inputs['abis']==['arm64-v8a','armeabi-v7a','x86_64']
     assert sha((source/'build-libbox.ps1').read_bytes())==inputs['recipe_sha256']
     assert inputs['android_api']==26
     assert inputs['tags']==['with_gvisor','with_quic','with_wireguard','with_utls','with_naive_outbound']
     expected_mod='19b10a3f1fac82ddafcc9f4e8d4a68c06a9f32ed7c32d2da4885ffd1a52a3181' if inputs['version'] in ('1.14.1-extended-2.7.2-nokinv-41','1.14.1-extended-2.7.2-nokinv-41-android.1','1.14.1-extended-2.7.2-nokinv-41-android.2','1.14.1-extended-2.7.2-nokinv-41-android.3') else '7a6d2e3d501fbf021c0a118152115c034a3a8d6a3d0517a7831a39b565accc8c'
+    expected_sum='7aebd46dd3d5c6d61dd479ae7297c8c35b569b54745fe0ca68c5466f7f7ed38a'
+    if inputs['version']=='1.14.1-extended-2.7.2-nokinv-41-android.4':
+        expected_mod='177213141ef08ba4f5db8d04737ef84b0a8fd652112e62769d069cb550d37df9'
+        expected_sum='cfe98eb0dfade51cfe9a006a36206c55ded4e84fe059abd66700a41bb0801416'
     assert sha((source/'src/go.mod').read_bytes())==expected_mod==inputs['source_go_mod_sha256']
-    assert sha((source/'src/go.sum').read_bytes())=='7aebd46dd3d5c6d61dd479ae7297c8c35b569b54745fe0ca68c5466f7f7ed38a'
+    assert sha((source/'src/go.sum').read_bytes())==expected_sum==inputs['source_go_sum_sha256']
     for tree in inputs['trees']:
         root=source/tree['source']
         members=[p for p in sorted(root.rglob('*'),key=lambda p:p.relative_to(root).as_posix()) if p.is_file()]
@@ -127,7 +131,7 @@ elif mode=='merge':
     assert b'minSdkVersion="26"' in members['AndroidManifest.xml']
     for name in ('LICENSE','COPYING','NOTICE'):
         members['assets/licenses/libbox/'+name]=(source/name).read_bytes()
-    if inputs['version'] in ('1.14.1-extended-2.7.2-nokinv-41','1.14.1-extended-2.7.2-nokinv-41-android.1','1.14.1-extended-2.7.2-nokinv-41-android.2','1.14.1-extended-2.7.2-nokinv-41-android.3'):
+    if inputs['version'] in ('1.14.1-extended-2.7.2-nokinv-41','1.14.1-extended-2.7.2-nokinv-41-android.1','1.14.1-extended-2.7.2-nokinv-41-android.2','1.14.1-extended-2.7.2-nokinv-41-android.3','1.14.1-extended-2.7.2-nokinv-41-android.4'):
         members['assets/licenses/wireguard-go/LICENSE']=(source/'third_party/wireguard-go/LICENSE').read_bytes()
     target=output/'libbox.aar'
     with zipfile.ZipFile(target,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=9) as archive:
@@ -141,7 +145,7 @@ elif mode=='merge':
     if inputs['aar_sha256'] is not None:
         assert result['aar_sha256']==inputs['aar_sha256'], 'AAR byte reproduction mismatch; output retained'
     else:
-        assert inputs['version'] in ('1.14.1-extended-2.7.2-nokinv-30','1.14.1-extended-2.7.2-nokinv-31','1.14.1-extended-2.7.2-nokinv-32','1.14.1-extended-2.7.2-nokinv-33','1.14.1-extended-2.7.2-nokinv-34','1.14.1-extended-2.7.2-nokinv-35','1.14.1-extended-2.7.2-nokinv-36','1.14.1-extended-2.7.2-nokinv-37','1.14.1-extended-2.7.2-nokinv-38','1.14.1-extended-2.7.2-nokinv-39','1.14.1-extended-2.7.2-nokinv-40','1.14.1-extended-2.7.2-nokinv-41','1.14.1-extended-2.7.2-nokinv-41-android.1','1.14.1-extended-2.7.2-nokinv-41-android.2','1.14.1-extended-2.7.2-nokinv-41-android.3'), 'missing expected AAR checksum'
+        assert inputs['version'] in ('1.14.1-extended-2.7.2-nokinv-30','1.14.1-extended-2.7.2-nokinv-31','1.14.1-extended-2.7.2-nokinv-32','1.14.1-extended-2.7.2-nokinv-33','1.14.1-extended-2.7.2-nokinv-34','1.14.1-extended-2.7.2-nokinv-35','1.14.1-extended-2.7.2-nokinv-36','1.14.1-extended-2.7.2-nokinv-37','1.14.1-extended-2.7.2-nokinv-38','1.14.1-extended-2.7.2-nokinv-39','1.14.1-extended-2.7.2-nokinv-40','1.14.1-extended-2.7.2-nokinv-41','1.14.1-extended-2.7.2-nokinv-41-android.1','1.14.1-extended-2.7.2-nokinv-41-android.2','1.14.1-extended-2.7.2-nokinv-41-android.3','1.14.1-extended-2.7.2-nokinv-41-android.4'), 'missing expected AAR checksum'
     print(json.dumps({k:v for k,v in result.items() if k!='members'}))
 else:
     raise ValueError(mode)
@@ -202,7 +206,7 @@ try {
         [IO.File]::WriteAllText((Join-Path $OutputDirectory 'module-downloads.json'), ($downloads -join "`n"), (New-Object Text.UTF8Encoding($false)))
         Invoke-Checked -FilePath $PythonPath -Arguments @('-I', $helperPath, 'downloads', $SourceArchive, $OutputDirectory)
         if ((Get-Sha256 (Join-Path $sourceRoot 'src\go.mod')) -ne $inputs.source_go_mod_sha256 -or
-            (Get-Sha256 (Join-Path $sourceRoot 'src\go.sum')) -ne '7aebd46dd3d5c6d61dd479ae7297c8c35b569b54745fe0ca68c5466f7f7ed38a') { throw 'Pinned upstream module inputs changed' }
+            (Get-Sha256 (Join-Path $sourceRoot 'src\go.sum')) -ne $inputs.source_go_sum_sha256) { throw 'Pinned upstream module inputs changed' }
         Invoke-Checked -FilePath $go -Arguments @('mod','verify')
         $env:GOWORK = 'off'
         Invoke-Checked -FilePath $go -Arguments @('install','github.com/sagernet/gomobile/cmd/gomobile@v0.1.13')

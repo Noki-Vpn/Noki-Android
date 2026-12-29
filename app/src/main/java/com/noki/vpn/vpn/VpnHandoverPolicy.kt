@@ -7,6 +7,11 @@ object VpnHandoverPolicy {
         private var candidate: String? = null
         private var dueAt = 0L
 
+        // The system can already report Wi-Fi while its first callback is still queued.
+        @Synchronized
+        fun canKeepCellular(wifi: String, nowMillis: Long): Boolean =
+            candidate != wifi || nowMillis < dueAt
+
         @Synchronized
         fun remainingMillis(eligibleWifi: String?, nowMillis: Long): Long {
             if (candidate != eligibleWifi) {
@@ -23,29 +28,9 @@ object VpnHandoverPolicy {
         RebindNetwork,
     }
 
-    data class Plan(
-        val action: Action,
-        val strategy: VpnPreparationStrategy,
-    )
-
-    fun plan(
-        hasTunnel: Boolean,
-        activeSignature: String?,
-        nextSignature: String?,
-    ): Plan {
-        return when {
-            !hasTunnel -> Plan(
-                Action.FreshStart,
-                strategy = VpnPreparationStrategy.CachedFirst,
-            )
-            activeSignature == nextSignature -> Plan(
-                Action.NoAction,
-                strategy = VpnPreparationStrategy.CachedFirst,
-            )
-            else -> Plan(
-                Action.RebindNetwork,
-                strategy = VpnPreparationStrategy.CachedFirst,
-            )
-        }
+    fun action(hasTunnel: Boolean, activeSignature: String?, nextSignature: String): Action = when {
+        !hasTunnel -> Action.FreshStart
+        activeSignature == nextSignature -> Action.NoAction
+        else -> Action.RebindNetwork
     }
 }

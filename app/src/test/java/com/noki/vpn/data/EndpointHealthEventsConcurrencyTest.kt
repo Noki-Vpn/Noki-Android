@@ -12,6 +12,24 @@ import org.junit.Test
 
 class EndpointHealthEventsConcurrencyTest {
     @Test
+    fun startupBatchIsStoredOnceBeforeUploadAndRespectsChangesOfConsent() = runBlocking {
+        val store = InMemoryEndpointHealthEventStore()
+        var writes = 0
+        store.onQueueUpdated = { writes++ }
+        val original = settings("token")
+        var current = original
+        val reporter = EndpointHealthEventReporter(store, upload = { _, _ -> error("unexpected upload") },
+            loadSettings = { current })
+        val batch = listOf(event("first"), event("second"))
+        reporter.enqueue(original, batch)
+        assertEquals(1, writes)
+        assertEquals(batch, store.loadEndpointHealthEventQueue())
+        current = current.copy(advancedSettings = current.advancedSettings.copy(anonymousLogsEnabled = false))
+        reporter.flush(original)
+        assertTrue(store.loadEndpointHealthEventQueue().isEmpty())
+    }
+
+    @Test
     fun invalidHealthAcknowledgementKeepsTheOriginalBatch() = runBlocking {
         val store = InMemoryEndpointHealthEventStore()
         val queued = listOf(event("queued"))

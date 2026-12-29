@@ -9,7 +9,7 @@ import com.noki.vpn.data.BackendAppNotification
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.google.firebase.messaging.RemoteMessage
-import com.noki.vpn.vpn.AppVpnServiceCommandTest.InMemoryAndroidKeyStore
+import com.noki.vpn.vpn.AppVpnServiceTestFixture.InMemoryAndroidKeyStore
 import java.security.Provider
 import java.security.Security
 import kotlinx.coroutines.CoroutineStart

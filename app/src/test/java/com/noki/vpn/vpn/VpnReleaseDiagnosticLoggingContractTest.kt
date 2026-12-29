@@ -6,20 +6,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VpnReleaseDiagnosticLoggingContractTest {
-    private val source = File(
-        "src/main/java/com/noki/vpn/vpn/AppVpnService.kt",
-    ).readText()
+    private val vpn = File("src/main/java/com/noki/vpn/vpn")
+    private val source = vpn.resolve("VpnReadinessProbes.kt").readText()
+    private val service = vpn.resolve("AppVpnService.kt").readText()
 
     @Test
     fun `readiness diagnostics use the user logging policy in release builds`() {
         val readiness = source
-            .substringAfter("private suspend fun measureRuntimeReadiness")
+            .substringAfter("suspend fun measureRuntimeReadiness", "")
             .substringBefore("private fun readinessDiagnosticDetails")
-        val recorder = source
-            .substringAfter("private fun recordDiagnostic")
-            .substringBefore("private fun ", missingDelimiterValue = source)
+        val recorder = service
+            .substringAfter("private fun recordDiagnostic(", "")
+            .substringBefore("\n    }")
 
-        assertTrue(readiness.contains("SettingsRepository(this)"))
+        assertTrue(service.substringAfter("VpnReadinessProbes(", "").substringBefore("diagnostic = ::recordDiagnostic")
+            .contains("SettingsRepository(this)"))
+        assertTrue(service.contains("diagnostic = ::recordDiagnostic"))
+        assertTrue(readiness.contains("readinessDiagnosticDetails("))
+        assertTrue(recorder.contains("repository.recordAppLog("))
         assertFalse(readiness.contains("if (BuildConfig.DIAGNOSTIC_LOGGING)"))
         assertFalse(recorder.contains("if (!BuildConfig.DIAGNOSTIC_LOGGING) return"))
     }

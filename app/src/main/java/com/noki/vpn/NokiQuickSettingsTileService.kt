@@ -13,6 +13,7 @@ import androidx.core.content.ContextCompat
 import com.noki.vpn.data.AppLanguage
 import com.noki.vpn.data.VpnConnectionState
 import com.noki.vpn.vpn.AppVpnService
+import com.noki.vpn.vpn.VpnServiceCommands
 import java.util.Locale
 
 class NokiQuickSettingsTileService : TileService() {
@@ -58,7 +59,7 @@ class NokiQuickSettingsTileService : TileService() {
             runtime.blockingTunnel
         ) {
             updateTile(runtime.state, "Отключение…", runtime.blockingTunnel)
-            startService(AppVpnService.stopIntent(this))
+            startService(VpnServiceCommands.stopIntent(this))
         } else {
             connectFromTile()
         }
@@ -75,7 +76,7 @@ class NokiQuickSettingsTileService : TileService() {
             return
         }
         updateTile(VpnConnectionState.CONNECTING)
-        val intent = AppVpnService.startIntent(this, refreshSession = true)
+        val intent = VpnServiceCommands.startIntent(this, refreshSession = true)
         startForegroundService(intent)
     }
 

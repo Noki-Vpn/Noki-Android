@@ -1,6 +1,8 @@
 package com.noki.vpn.vpn
 
+import android.content.Context
 import com.noki.vpn.data.AppFilterMode
+import com.noki.vpn.data.StoredSettings
 
 internal sealed interface AppVpnRoutingRules {
     val removedPackages: Set<String>
@@ -12,6 +14,10 @@ internal sealed interface AppVpnRoutingRules {
     ) : AppVpnRoutingRules {
         val requiresOwnerCheck: Boolean
             get() = allowedPackages.isNotEmpty() || disallowedPackages.size > 1
+
+        fun capturesSameAppsAs(other: AppVpnRoutingRules): Boolean =
+            other is Ready && allowedPackages == other.allowedPackages &&
+                disallowedPackages == other.disallowedPackages
     }
 
     data class Rejected(
@@ -64,5 +70,26 @@ internal object AppVpnRoutingPolicy {
                 removedPackages = removed,
             )
         }
+    }
+}
+
+internal fun Context.installedPackageRules(settings: StoredSettings): AppVpnRoutingRules =
+    AppVpnRoutingPolicy.rules(
+        appPackageName = packageName,
+        filterMode = settings.filterMode,
+        selectedPackages = settings.selectedPackages,
+        isInstalled = { candidate ->
+            runCatching { packageManager.getApplicationInfo(candidate, 0) }.isSuccess
+        },
+    )
+
+internal fun Context.normalizeInstalledPackages(
+    settings: StoredSettings,
+    routingRules: AppVpnRoutingRules = installedPackageRules(settings),
+): StoredSettings {
+    return if (routingRules.removedPackages.isEmpty()) {
+        settings
+    } else {
+        settings.copy(selectedPackages = settings.selectedPackages - routingRules.removedPackages)
     }
 }

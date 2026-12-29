@@ -43,7 +43,7 @@ class VpnForegroundResyncInstrumentedTest {
                     val model = ViewModelProvider(activity)[MainViewModel::class.java]
                     assertEquals(VpnConnectionState.DISCONNECTED, model.uiState.connectionState)
                     states.clear()
-                    activity.startService(AppVpnService.stopIntent(activity))
+                    activity.startService(VpnServiceCommands.stopIntent(activity))
                 }
                 assertEquals(VpnConnectionState.DISCONNECTED.name, states.awaitState())
 
@@ -52,7 +52,11 @@ class VpnForegroundResyncInstrumentedTest {
                 // onStart reads the live service snapshot directly on return.
                 scenario.onActivity { activity ->
                     val model = ViewModelProvider(activity)[MainViewModel::class.java]
-                    model.updateConnectionState(VpnConnectionState.CONNECTING)
+                    model.updateConnectionState(
+                        state = VpnConnectionState.CONNECTING,
+                        isSnapshot = true,
+                        publicationRevision = AppVpnService.liveRuntimeState().revision,
+                    )
                     assertEquals(VpnConnectionState.CONNECTING, model.uiState.connectionState)
                 }
                 scenario.moveToState(Lifecycle.State.RESUMED)
